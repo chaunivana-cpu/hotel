@@ -117,7 +117,7 @@ import time as _time_mod
 import queue as _queue_mod
 import traceback as _tb_mod
 
-APP_VERSION = "1.0.9"  # Версія — змінюйте при кожному оновленні
+APP_VERSION = "1.1.0"  # Версія — змінюйте при кожному оновленні
 SYNC_INTERVAL = 60    # секунд між автосинхронізаціями
 
 # За рішенням: при збої зв'язку з сервером програма повинна показувати
@@ -601,6 +601,41 @@ C = {
     'accent':'#4f8ef7','green':'#2ecc71','red':'#e74c3c','yellow':'#f39c12',
     'gray':'#6b7280','text':'#e8eaf6','text2':'#9ca3af',
 }
+# ── Теми оформлення (Налаштування → Тема оформлення). Застосовується при запуску. ──
+_THEMES = {
+    'default': {'name': 'Стандартна', 'icon': '🌙', 'pal': {}},
+    'newyear': {'name': 'Новорічна', 'icon': '🎄',
+                'pal': {'bg': '#0a1424', 'card': '#112038', 'card2': '#182c4a',
+                        'border': '#2a4670', 'accent': '#3fa7e0'}},
+    'march8':  {'name': '8 Березня (фіолетова)', 'icon': '🌷',
+                'pal': {'bg': '#2a1745', 'card': '#38205a', 'card2': '#472a70',
+                        'border': '#6a46a0', 'accent': '#a24fe6',
+                        'text': '#f5ecff', 'text2': '#c9b5e8'}},
+}
+
+def _theme_cfg_path():
+    return _os.path.join(_os.path.normpath(_os.path.join(
+        _os.path.dirname(_os.path.abspath(__file__)), '..', '..', 'data')), 'theme.json')
+
+def _load_theme_key():
+    try:
+        with open(_theme_cfg_path(), encoding='utf-8') as _f:
+            k = json.load(_f).get('theme', 'default')
+        return k if k in _THEMES else 'default'
+    except Exception:
+        return 'default'
+
+def _save_theme_key(key):
+    p_ = _theme_cfg_path()
+    _os.makedirs(_os.path.dirname(p_), exist_ok=True)
+    with open(p_, 'w', encoding='utf-8') as _f:
+        json.dump({'theme': key}, _f)
+
+_THEME_KEY = _load_theme_key()
+import time as _t0m
+_APP_T0 = _t0m.monotonic()
+C.update(_THEMES[_THEME_KEY]['pal'])
+
 STATUS_UA = {
     'free':'Вільний','occupied':'Зайнятий','cleaning':'Прибирання',
     'repair':'Ремонт','blocked':'Заблокований','confirmed':'Заброньований',
@@ -2614,6 +2649,90 @@ def _kyiv_tz():
     import datetime
     return datetime.timezone(datetime.timedelta(hours=2))
 
+# ═══════════════════════════════════════════════════════════════════════
+#  Блокування програми розробником (віддалений «вимикач»)
+# ═══════════════════════════════════════════════════════════════════════
+_DEV_LOGIN = 'chaunivan'
+_LOCK_DEFAULT_MSG = "Програму заблоковано. Зверніться до розробника."
+
+def _is_developer(user):
+    u = user if isinstance(user, str) else (user or {}).get('username', '')
+    return str(u or '').strip().lower() == _DEV_LOGIN
+
+def _lock_cache_path():
+    import os
+    return os.path.join(get_data_dir(), 'app_lock.json')
+
+def get_app_lock():
+    """-> (locked, message). Стан із БД; якщо БД недоступна — останній відомий (з локального файлу)."""
+    import json
+    try:
+        from app.utils.db import query
+        query("CREATE TABLE IF NOT EXISTS app_lock (id INT PRIMARY KEY, locked BOOLEAN NOT NULL DEFAULT FALSE, "
+              "message TEXT, updated_by TEXT, updated_at TIMESTAMP DEFAULT NOW())", fetch=None)
+        r = query("SELECT locked, message FROM app_lock WHERE id=1", fetch='one')
+        locked = bool(r and r['locked']); msg = (r and r['message']) or _LOCK_DEFAULT_MSG
+        try:
+            with open(_lock_cache_path(), 'w', encoding='utf-8') as f:
+                json.dump({'locked': locked, 'message': msg}, f, ensure_ascii=False)
+        except Exception: pass
+        return locked, msg
+    except Exception:
+        try:
+            with open(_lock_cache_path(), encoding='utf-8') as f:
+                d = json.load(f)
+            return bool(d.get('locked')), d.get('message') or _LOCK_DEFAULT_MSG
+        except Exception:
+            return False, _LOCK_DEFAULT_MSG
+
+def set_app_lock(locked, message, by):
+    import json
+    from app.utils.db import query
+    query("CREATE TABLE IF NOT EXISTS app_lock (id INT PRIMARY KEY, locked BOOLEAN NOT NULL DEFAULT FALSE, "
+          "message TEXT, updated_by TEXT, updated_at TIMESTAMP DEFAULT NOW())", fetch=None)
+    query("INSERT INTO app_lock (id, locked, message, updated_by, updated_at) VALUES (1, %s, %s, %s, NOW()) "
+          "ON CONFLICT (id) DO UPDATE SET locked=EXCLUDED.locked, message=EXCLUDED.message, "
+          "updated_by=EXCLUDED.updated_by, updated_at=NOW()",
+          (bool(locked), message or _LOCK_DEFAULT_MSG, by), fetch=None)
+    try:
+        with open(_lock_cache_path(), 'w', encoding='utf-8') as f:
+            json.dump({'locked': bool(locked), 'message': message or _LOCK_DEFAULT_MSG}, f, ensure_ascii=False)
+    except Exception: pass
+
+def _app_lock_dlg(parent, user):
+    """Вікно розробника: заблокувати / розблокувати програму для всіх, крім розробника."""
+    win = dlg_win(parent, "🔒 Блокування програми", "460x380")
+    f = card(win); f.pack(fill='both', expand=True, padx=15, pady=15)
+    lbl(f, "🔒  Блокування програми", 15, True, C['accent']).pack(anchor='w', padx=12, pady=(10, 2))
+    lbl(f, "Коли програму заблоковано, ніхто крім розробника не зможе\nувійти, а відкриті програми закриються.",
+        10, color=C['text2']).pack(anchor='w', padx=12, pady=(0, 8))
+    st = lbl(f, "Перевіряю стан...", 13, True); st.pack(anchor='w', padx=12, pady=(2, 6))
+    lbl(f, "Повідомлення для користувачів:", 10, color=C['text2']).pack(anchor='w', padx=12)
+    e = ent(f, w=400); e.pack(padx=12, pady=(2, 8)); e.insert(0, _LOCK_DEFAULT_MSG)
+    state = {'locked': False}
+    def paint():
+        st.configure(text="🔴 ЗАБЛОКОВАНО" if state['locked'] else "🟢 Працює",
+                     text_color=C['red'] if state['locked'] else C['green'])
+        b.configure(text="🔓 Розблокувати" if state['locked'] else "🔒 Заблокувати програму",
+                    fg_color=C['green'] if state['locked'] else C['red'])
+    def load():
+        lk, msg = get_app_lock(); state['locked'] = lk
+        try: e.delete(0, 'end'); e.insert(0, msg)
+        except Exception: pass
+        paint()
+    def toggle():
+        new = not state['locked']
+        if new and not messagebox.askyesno("Підтвердження",
+                "Заблокувати програму для ВСІХ користувачів?", parent=win): return
+        try:
+            set_app_lock(new, e.get().strip() or _LOCK_DEFAULT_MSG, (user or {}).get('username', ''))
+            state['locked'] = new; paint()
+        except Exception as ex:
+            messagebox.showerror("Помилка", f"Не вдалось змінити: {ex}", parent=win)
+    b = btn(f, "...", toggle, C['red'], height=44); b.pack(fill='x', padx=12, pady=(6, 4))
+    btn(f, "Закрити", win.destroy, C['card2'], height=32).pack(fill='x', padx=12)
+    win.after(100, load)
+
 def get_current_shift_id():
     """Повертає shift_id ОСТАННЬОЇ відкритої зміни з БД.
     Завжди читає з БД — не покладається на session.json (уникає stale cache).
@@ -2766,6 +2885,154 @@ def _ensure_shifts_table():
     except Exception as e:
         print(f"shifts table ensure: {e}")
 
+def _run_on_tk_main(fn, timeout=600):
+    """Виконує fn() у головному потоці Tk і чекає на результат (з будь-якого потоку)."""
+    import threading as _t, tkinter as _tkm
+    if _t.current_thread() is _t.main_thread():
+        return fn()
+    root = getattr(_tkm, '_default_root', None)
+    if root is None:
+        return fn()
+    done = _t.Event(); box = {}
+    def _w():
+        try: box['r'] = fn()
+        except Exception as e: box['e'] = e
+        finally: done.set()
+    root.after(0, _w)
+    if not done.wait(timeout):
+        raise TimeoutError("діалог не відповів")
+    if 'e' in box: raise box['e']
+    return box.get('r')
+
+def _ask_opening_balances(full_name, prev_dep):
+    """Діалог «Відкриття зміни»: готівка в касі + залоги. -> (cash, deposits)."""
+    import tkinter as _tk2
+    import customtkinter as _ctk2
+    root = getattr(_tk2, '_default_root', None)
+    _dlg = _ctk2.CTkToplevel(root) if root is not None else _ctk2.CTkToplevel()
+    _dlg.title("📋 Відкриття зміни")
+    _dlg.geometry("440x340")
+    _dlg.configure(fg_color=C['bg'])
+    _dlg.resizable(False, False)
+    try:
+        _dlg.update_idletasks()
+        sw, sh = _dlg.winfo_screenwidth(), _dlg.winfo_screenheight()
+        _dlg.geometry(f"440x340+{(sw-440)//2}+{(sh-340)//2}")
+        if root is not None and str(root.state()) != 'withdrawn':
+            _dlg.transient(root)
+    except Exception: pass
+    _f = _ctk2.CTkFrame(_dlg, fg_color=C['card'], corner_radius=12)
+    _f.pack(fill='both', expand=True, padx=15, pady=15)
+    _ctk2.CTkLabel(_f, text="💼  Відкриття нової зміни", font=('Segoe UI', 15, 'bold'),
+                   text_color=C['green']).pack(anchor='w', padx=15, pady=(15, 5))
+    _ctk2.CTkLabel(_f, text=f"Касир: {full_name}", font=('Segoe UI', 11),
+                   text_color=C['text2']).pack(anchor='w', padx=15, pady=(0, 12))
+    _rf1 = _ctk2.CTkFrame(_f, fg_color=C['card2'], corner_radius=8); _rf1.pack(fill='x', padx=12, pady=4)
+    _ctk2.CTkLabel(_rf1, text="💵 Готівковий залишок в касі:", font=('Segoe UI', 12),
+                   text_color=C['text']).pack(side='left', padx=10, pady=10)
+    _e_cash = _ctk2.CTkEntry(_rf1, width=110, font=('Segoe UI', 12)); _e_cash.pack(side='right', padx=10)
+    _e_cash.insert(0, "0")
+    _rf2 = _ctk2.CTkFrame(_f, fg_color=C['card2'], corner_radius=8); _rf2.pack(fill='x', padx=12, pady=4)
+    _ctk2.CTkLabel(_rf2, text="🔒 Залоги (передано від попередньої):", font=('Segoe UI', 12),
+                   text_color=C['text']).pack(side='left', padx=10, pady=10)
+    _e_dep = _ctk2.CTkEntry(_rf2, width=110, font=('Segoe UI', 12)); _e_dep.pack(side='right', padx=10)
+    _e_dep.insert(0, str(int(prev_dep)) if prev_dep > 0 else "0")
+    if prev_dep > 0:
+        _ctk2.CTkLabel(_f, text=f"ℹ️ Розрахунковий залог від попередньої зміни: {prev_dep:.0f}₴",
+                       font=('Segoe UI', 10), text_color=C['yellow']).pack(anchor='w', padx=15, pady=(2, 0))
+    _res = [0.0, 0.0]; _ok = [False]
+    def _num(e):
+        try: return float((e.get() or '0').replace(',', '.').strip() or 0)
+        except Exception: return 0.0
+    def _confirm():
+        _res[0], _res[1] = _num(_e_cash), _num(_e_dep); _ok[0] = True
+        _dlg.destroy()
+    def _skip():
+        _ok[0] = True
+        _dlg.destroy()
+    def _cancel():
+        _dlg.destroy()
+    _bf = _ctk2.CTkFrame(_f, fg_color='transparent'); _bf.pack(fill='x', padx=12, pady=12)
+    _ctk2.CTkButton(_bf, text="✅ Відкрити зміну", command=_confirm, fg_color=C['green'],
+                    font=('Segoe UI', 12, 'bold'), height=40).pack(side='left', padx=(0, 6), fill='x', expand=True)
+    _ctk2.CTkButton(_bf, text="⏭ Пропустити", command=_skip, fg_color=C['card2'],
+                    font=('Segoe UI', 11), height=40).pack(side='left', fill='x', expand=True)
+    _dlg.protocol("WM_DELETE_WINDOW", _cancel)
+    try:
+        _dlg.deiconify(); _dlg.lift(); _dlg.attributes('-topmost', True)
+        _dlg.after(300, lambda: _dlg.attributes('-topmost', False))
+        _dlg.focus_force(); _dlg.grab_set()
+    except Exception: pass
+    _dlg.wait_window()
+    return (_res[0], _res[1]) if _ok[0] else None
+
+def get_prev_shift_deposits():
+    """Залоги, передані від ОСТАННЬОЇ закритої зміни."""
+    from app.utils.db import query
+    try:
+        r = query("SELECT id FROM shifts WHERE status='closed' ORDER BY id DESC LIMIT 1", fetch='one')
+        if r and r.get('id'):
+            d = query(
+                "SELECT COALESCE(SUM(CASE WHEN note LIKE 'Залог%%' AND amount>0 THEN amount END),0)"
+                " - COALESCE(ABS(SUM(CASE WHEN (note LIKE 'Повернення залогу%%' OR note LIKE 'deposit_returned%%')"
+                "   AND amount<0 THEN amount END)),0) AS dep_balance FROM payments WHERE shift_id=%s",
+                (r['id'],), fetch='one')
+            return max(float(d[0] if d else 0), 0.0)
+    except Exception:
+        pass
+    return 0.0
+
+def open_shift_now(user, opening_cash=0.0, opening_deposits=0.0):
+    """Відкриває нову зміну (викликається кнопкою «Відкрити зміну»). -> shift_id."""
+    import os, json, datetime as _dt
+    _ensure_shifts_table()
+    from app.utils.db import get_conn as _gcS
+    username = (user or {}).get('username') or (user or {}).get('full_name') or ''
+    full_name = (user or {}).get('full_name', '')
+    sid = None
+    with _gcS() as _cS:
+        with _cS.cursor() as _curS:
+            _curS.execute(
+                "INSERT INTO shifts (username, full_name, opened_at, status, opening_cash, opening_deposits) "
+                "VALUES (%s, %s, NOW(), 'open', %s, %s) RETURNING id",
+                (username, full_name, opening_cash, opening_deposits))
+            row = _curS.fetchone()
+            if row: sid = row[0]
+        _cS.commit()
+    try: _invalidate_rooms_cache()
+    except Exception: pass
+    try:
+        sfile = os.path.join(get_data_dir(), 'session.json')
+        try:
+            with open(sfile, encoding='utf-8') as f: s = json.load(f)
+        except Exception: s = {}
+        now = _dt.datetime.now()
+        s.update({'shift_id': sid, 'login_dt': now.isoformat(), 'login_at': now.strftime('%d.%m.%Y %H:%M:%S'),
+                  'user': username, 'full_name': full_name, 'role': (user or {}).get('role', '')})
+        with open(sfile, 'w', encoding='utf-8') as f: json.dump(s, f, ensure_ascii=False, indent=2)
+    except Exception as e:
+        print(f"open_shift_now session error: {e}")
+    try:
+        import threading as _th
+        from app.utils.db import push_reference_data_to_cloud as _push
+        _th.Thread(target=_push, daemon=True, name="shift-open-cloud-push").start()
+    except Exception as e:
+        print(f"shift cloud push error: {e}")
+    return sid
+
+def _require_open_shift(parent=None):
+    """True якщо є відкрита зміна; інакше показує «Відкрийте зміну» і повертає False."""
+    try: sid = get_current_shift_id()
+    except Exception: sid = None
+    if sid: return True
+    try:
+        messagebox.showwarning("Зміна не відкрита",
+                               "Відкрийте зміну.\n\nНа Дашборді натисніть «☀ Відкрити зміну».",
+                               parent=parent if hasattr(parent, 'winfo_exists') else None)
+    except Exception:
+        messagebox.showwarning("Зміна не відкрита", "Відкрийте зміну.")
+    return False
+
 def save_session_start(user=None, force_new=False):
     """Зберігає початок зміни.
     
@@ -2839,138 +3106,26 @@ def save_session_start(user=None, force_new=False):
     if keep_existing:
         print(f"[session] Вхід {username} — зміна продовжується з {existing_dt_str}")
     else:
-        # Нова зміна (після Z-звіту або перший вхід)
-        s['login_dt'] = now.isoformat()
-        s['login_at'] = now.strftime('%d.%m.%Y %H:%M:%S')
+        # Нова зміна НЕ створюється автоматично (див. нижче)
+        # Зміна НЕ відкривається автоматично. Рецепціоніст відкриває її кнопкою
+        # «Відкрити зміну» на Дашборді (там же вводяться готівка й залоги).
+        # Якщо в БД уже є відкрита зміна цього користувача — підхоплюємо її.
         try:
-            query("UPDATE shifts SET closed_at=NOW(), status='closed' WHERE username=%s AND status='open'",
-                  (username,), fetch=None)
+            _r_open = query("SELECT id, opened_at FROM shifts WHERE username=%s AND status='open' "
+                            "ORDER BY id DESC LIMIT 1", (username,), fetch='one')
         except Exception:
-            pass
-        # Запитати початковий залишок при відкритті нової зміни
-        _opening_cash = 0.0
-        _opening_deposits = 0.0
-        try:
-            # Незакриті залоги = з ОСТАННЬОЇ закритої зміни (не всі за весь час)
-            _prev_shift_row = query(
-                "SELECT id FROM shifts WHERE status='closed' ORDER BY id DESC LIMIT 1",
-                fetch='one')
-            if _prev_shift_row and _prev_shift_row.get('id'):
-                _prev_sid = _prev_shift_row['id']
-                _prev_deposits_row = query(
-                    "SELECT COALESCE(SUM(CASE WHEN note LIKE 'Залог%%' AND amount>0 THEN amount END),0)"
-                    " - COALESCE(ABS(SUM(CASE WHEN (note LIKE 'Повернення залогу%%' OR note LIKE 'deposit_returned%%')"
-                    "   AND amount<0 THEN amount END)),0)"
-                    " AS dep_balance FROM payments WHERE shift_id=%s",
-                    (_prev_sid,), fetch='one')
-                _prev_dep = max(float(_prev_deposits_row[0] if _prev_deposits_row else 0), 0.0)
-            else:
-                _prev_dep = 0.0
-        except Exception:
-            _prev_dep = 0.0
-
-        try:
-            import tkinter as _tk2
-            import customtkinter as _ctk2
-            _dlg = _ctk2.CTkToplevel()
-            _dlg.title("📋 Відкриття зміни")
-            _dlg.geometry("420x320")
-            _dlg.grab_set()
-            _dlg.attributes('-topmost', True)
-            _dlg.configure(fg_color=C['bg'])
-            _dlg.resizable(False, False)
-
-            _f = _ctk2.CTkFrame(_dlg, fg_color=C['card'], corner_radius=12)
-            _f.pack(fill='both', expand=True, padx=15, pady=15)
-
-            _ctk2.CTkLabel(_f, text="💼  Відкриття нової зміни",
-                           font=('Segoe UI', 15, 'bold'),
-                           text_color=C['green']).pack(anchor='w', padx=15, pady=(15,5))
-            _ctk2.CTkLabel(_f, text=f"Касир: {full_name}",
-                           font=('Segoe UI', 11),
-                           text_color=C['text2']).pack(anchor='w', padx=15, pady=(0,12))
-
-            # Готівковий залишок
-            _rf1 = _ctk2.CTkFrame(_f, fg_color=C['card2'], corner_radius=8); _rf1.pack(fill='x', padx=12, pady=4)
-            _ctk2.CTkLabel(_rf1, text="💵 Готівковий залишок в касі:", font=('Segoe UI',12),
-                           text_color=C['text']).pack(side='left', padx=10, pady=10)
-            _e_cash = _ctk2.CTkEntry(_rf1, width=110, font=('Segoe UI',12)); _e_cash.pack(side='right', padx=10)
-            _e_cash.insert(0, "0")
-
-            # Залоги від попередньої зміни
-            _rf2 = _ctk2.CTkFrame(_f, fg_color=C['card2'], corner_radius=8); _rf2.pack(fill='x', padx=12, pady=4)
-            _ctk2.CTkLabel(_rf2, text=f"🔒 Залоги (передано від попередньої):", font=('Segoe UI',12),
-                           text_color=C['text']).pack(side='left', padx=10, pady=10)
-            _e_dep = _ctk2.CTkEntry(_rf2, width=110, font=('Segoe UI',12)); _e_dep.pack(side='right', padx=10)
-            _e_dep.insert(0, str(int(_prev_dep)) if _prev_dep > 0 else "0")
-
-            if _prev_dep > 0:
-                _ctk2.CTkLabel(_f, text=f"ℹ️ Розрахунковий залог від попередньої зміни: {_prev_dep:.0f}₴",
-                               font=('Segoe UI', 10), text_color=C['yellow']).pack(anchor='w', padx=15, pady=(2,0))
-
-            _result = [False]
-            def _confirm():
-                nonlocal _opening_cash, _opening_deposits
-                try: _opening_cash = float(_e_cash.get() or 0)
-                except: _opening_cash = 0.0
-                try: _opening_deposits = float(_e_dep.get() or 0)
-                except: _opening_deposits = 0.0
-                _result[0] = True
-                _dlg.destroy()
-
-            def _skip():
-                _result[0] = True
-                _dlg.destroy()
-
-            _bf = _ctk2.CTkFrame(_f, fg_color='transparent'); _bf.pack(fill='x', padx=12, pady=12)
-            _ctk2.CTkButton(_bf, text="✅ Відкрити зміну", command=_confirm,
-                            fg_color=C['green'], font=('Segoe UI',12,'bold'), height=40).pack(side='left', padx=(0,6), fill='x', expand=True)
-            _ctk2.CTkButton(_bf, text="⏭ Пропустити", command=_skip,
-                            fg_color=C['card2'], font=('Segoe UI',11), height=40).pack(side='left', fill='x', expand=True)
-
-            _dlg.wait_window()
-        except Exception as _de:
-            print(f"shift open dialog error: {_de}")
-
-        try:
-            from app.utils.db import get_conn as _gcS
-            with _gcS() as _cS:
-                with _cS.cursor() as _curS:
-                    _curS.execute(
-                        "INSERT INTO shifts (username, full_name, opened_at, status, opening_cash, opening_deposits) "
-                        "VALUES (%s, %s, NOW(), 'open', %s, %s) RETURNING id",
-                        (username, full_name, _opening_cash, _opening_deposits))
-                    row = _curS.fetchone()
-                    if row:
-                        s['shift_id'] = row[0]
-                _cS.commit()
-            # Одразу скидаємо кеш кімнат у RAM — інакше Дашборд/Каса могли
-            # намалюватись зі "старими" даними (з моменту ДО відкриття
-            # зміни) і показувати їх, поки хтось вручну не натисне
-            # "Оновити". Тепер перший же рендер після відкриття зміни
-            # гарантовано піде за свіжими даними.
+            _r_open = None
+        if _r_open:
+            s['shift_id'] = _r_open['id']
             try:
-                _invalidate_rooms_cache()
+                _od = _r_open['opened_at']
+                s['login_dt'] = _od.replace(tzinfo=None).isoformat()
+                s['login_at'] = _od.strftime('%d.%m.%Y %H:%M:%S')
             except Exception:
                 pass
-        except Exception as e:
-            print(f"shift create error: {e}")
-
-        # ── Одразу відправляємо нову зміну в хмару ──────────────────────────
-        # Раніше таблиця shifts потрапляла в хмару лише разом з плановою
-        # синхронізацією довідників раз на 6 годин (start_reference_sync_
-        # scheduler). Якщо основний сервер падав ДО цього планового синку,
-        # хмара ще "не знала" про щойно відкриту зміну — і застосунок, перейшовши
-        # на хмару, чесно бачив "відкритих змін немає" й пропонував відкрити нову
-        # (хоча на основному вона вже була відкрита). Тому пушимо хмару відразу
-        # тут, у фоновому потоці, щоб не затримувати відкриття зміни користувачу.
-        try:
-            import threading as _th_shcloud
-            from app.utils.db import push_reference_data_to_cloud as _push_shift_cloud
-            _th_shcloud.Thread(target=_push_shift_cloud, daemon=True,
-                                name="shift-open-cloud-push").start()
-        except Exception as _e_shcloud:
-            print(f"shift cloud push error: {_e_shcloud}")
+        else:
+            for _k in ('shift_id', 'login_dt', 'login_at'):
+                s.pop(_k, None)
     # ────────────────────────────────────────────────────────────────────────
 
     with open(sfile, 'w', encoding='utf-8') as f:
@@ -2993,6 +3148,8 @@ def _suppress_tk_errors():
 
 _suppress_tk_errors()
 
+_HEAD_BG, _HEAD_FG = ('#5a3590', '#ffffff') if _THEME_KEY == 'march8' else ('#2b3042', '#dbe4ff')
+
 def apply_style():
     s = ttk.Style()
     s.theme_use('clam')
@@ -3008,8 +3165,8 @@ def apply_style():
                 font=('Segoe UI', 10),
                 borderwidth=0, relief='flat')
     s.configure("H.Treeview.Heading",
-                background='#2b3042',
-                foreground='#dbe4ff',
+                background=_HEAD_BG,
+                foreground=_HEAD_FG,
                 font=('Segoe UI', 10, 'bold'),
                 relief='flat',
                 padding=(10, 8))
@@ -3029,8 +3186,8 @@ def apply_style():
                 font=('Segoe UI', 10),
                 borderwidth=0, relief='flat')
     s.configure("H2.Treeview.Heading",
-                background='#2b3042',
-                foreground='#dbe4ff',
+                background=_HEAD_BG,
+                foreground=_HEAD_FG,
                 font=('Segoe UI', 10, 'bold'),
                 relief='flat',
                 padding=(10, 8))
@@ -3045,7 +3202,7 @@ def apply_style():
                     fieldbackground=C['card'], rowheight=30,
                     font=('Segoe UI', 10), borderwidth=0, relief='flat')
         s.configure(f'{name}.Treeview.Heading',
-                    background='#2b3042', foreground='#dbe4ff',
+                    background=_HEAD_BG, foreground=_HEAD_FG,
                     font=('Segoe UI', 10, 'bold'), relief='flat',
                     padding=(10, 8))
         s.map(f'{name}.Treeview',
@@ -3322,6 +3479,52 @@ def mktree(parent, cols, h=8, widths=None):
     t._prevent_auto_scroll = True
     return f, t
 
+
+
+def _single_page_scroll(tree, frame, canvas, max_rows=250):
+    """Таблиця без власної вертикальної прокрутки: показує ВСІ рядки, гортає лише головна смуга сторінки.
+    Для дуже великих таблиць (> max_rows рядків) повна висота робила б гігантський віджет і гальмувала
+    інтерфейс (фризи, навантаження на ЦП) — тоді лишається власна смуга. Повертає функцію оновлення
+    висоти (викликати після фільтрації/зміни рядків)."""
+    def _vscroll():
+        for w in frame.winfo_children():
+            if isinstance(w, ttk.Scrollbar) and str(w.cget('orient')) == 'vertical':
+                return w
+        return None
+    def _wheel(e):
+        try: canvas.yview_scroll(int(-1 * (e.delta / 120)), 'units')
+        except Exception: pass
+        return 'break'
+    def _apply(*_a):
+        try:
+            n = len(tree.get_children(''))
+            big = n > max_rows
+            tree.configure(height=(22 if big else max(n, 1)))
+            vs = _vscroll()
+            if vs is not None:
+                if big:
+                    try:
+                        if vs.winfo_manager() == '': vs.grid()
+                    except Exception: pass
+                else:
+                    try:
+                        if vs.winfo_manager() == 'pack': vs.pack_forget()
+                        else: vs.grid_remove()
+                    except Exception: pass
+            if big: tree.unbind('<MouseWheel>')
+            else: tree.bind('<MouseWheel>', _wheel)   # колесо над таблицею гортає сторінку
+        except Exception: pass
+    def _hide_hbar(*_a):
+        try:
+            for w in frame.winfo_children():
+                if isinstance(w, ttk.Scrollbar) and str(w.cget('orient')) != 'vertical':
+                    tot = sum(int(tree.column(c, 'width')) for c in tree['columns'])
+                    if tot <= tree.winfo_width() + 2: w.grid_remove()
+                    else: w.grid()
+        except Exception: pass
+    _apply()
+    frame.after(350, _hide_hbar)               # після автопідбору ширини колонок
+    return _apply
 
 
 # ══ РОЗБИВКА ЗВІТІВ ПО ЗМІНАХ (спільні хелпери) ═══════════════════════════════
@@ -5220,6 +5423,27 @@ def _update_invoice_record(invoice_id, inv):
         log_error("_update_invoice_record", _e)
         return False, str(_e)
 
+def _invoice_delete_selected(tree, rows_cache, refresh):
+    """Видаляє вибраний у списку рахунок (з підтвердженням)."""
+    sel = tree.selection()
+    if not sel:
+        messagebox.showwarning("", "Оберіть рахунок зі списку"); return
+    r = rows_cache.get(sel[0])
+    if not r: return
+    if not messagebox.askyesno(
+            "Видалити рахунок",
+            f"Видалити рахунок №{r.get('number')} ({r.get('guest_name') or '—'}, "
+            f"{float(r.get('total') or 0):.2f}₴)?\n\nЦю дію неможливо скасувати."):
+        return
+    try:
+        from app.utils.db import query as _qinv_del
+        _qinv_del("DELETE FROM invoices WHERE id=%s", (r['id'],), fetch=None)
+    except Exception as _ex:
+        try: log_error("invoice delete", _ex)
+        except Exception: pass
+        messagebox.showerror("Помилка", f"Не вдалося видалити рахунок:\n{_ex}"); return
+    refresh()
+
 def _open_invoice_edit_dlg(parent, row, on_saved=None):
     """Діалог редагування вже збереженого рахунку — виправити суму,
     дати, ПІБ гостя чи позиції без повторного створення з нуля."""
@@ -5403,6 +5627,7 @@ def _open_invoices_history_dlg(parent):
     bot = tk.Frame(win, bg=C['bg']); bot.pack(side='bottom', fill='x', padx=10, pady=(6,10))
     btn(bot, "🖨️ Відкрити / Друк", _reprint, C['accent'], 170, height=36).pack(side='left', padx=4)
     btn(bot, "✏️ Редагувати", _edit, C['card2'], 150, height=36).pack(side='left', padx=4)
+    btn(bot, "🗑 Видалити", lambda: _invoice_delete_selected(tree, _rows_cache, _refresh), C['red'], 130, height=36).pack(side='left', padx=4)
     btn(bot, "🔄 Оновити", _refresh, C['card2'], 130, height=36).pack(side='left', padx=4)
 
     ff.pack(fill='both', expand=True, padx=10, pady=6)
@@ -6503,7 +6728,19 @@ def _make_qr_ascii(url, width=36):
         return f"  QR: {url}"
 
 
+_PRINT_SUPPRESS = {'on': False}
+
+def _run_no_print(fn):
+    """Виконує дію (виселення/заселення) БЕЗ показу/друку чека."""
+    _PRINT_SUPPRESS['on'] = True
+    try:
+        return fn()
+    finally:
+        _PRINT_SUPPRESS['on'] = False
+
 def print_text(title, lines, qr_url=None, on_close=None, auto_print=False):
+    if _PRINT_SUPPRESS['on']:
+        return
     """Завжди показує вікно-перегляд чеку з кнопками Роздрукувати / Відміна.
     on_close (опційно) — викликається ПІСЛЯ закриття цього вікна (і через
     друк, і через відміну, і через хрестик) — щоб наступні модальні вікна
@@ -7277,10 +7514,13 @@ def dlg_win(parent, title, size="500x400", modal=True):
     try:
         # Якщо є збережений розмір — використовуємо його
         saved = _DLG_GEOM_CACHE.get(_cache_key)
+        ww, wh = (int(x) for x in size.split('x'))
         if saved and 'x' in saved:
-            ww, wh = (int(v) for v in saved.split('x'))
-        else:
-            ww, wh = (int(x) for x in size.split('x'))
+            _sw_, _sh_ = (int(v) for v in saved.split('x'))
+            # збережений розмір ігноруємо, якщо він «схлопнутий» (значно менший
+            # за задуманий) — інакше форма відкривається згорнутою/порожньою
+            if _sw_ >= ww * 0.6 and _sh_ >= wh * 0.6:
+                ww, wh = _sw_, _sh_
         root = parent.winfo_toplevel()
         root.update_idletasks()
         sw = root.winfo_screenwidth()
@@ -7326,7 +7566,27 @@ def dlg_win(parent, title, size="500x400", modal=True):
         w.after(200, lambda: _dlg_remove_topmost(w))
     except Exception:
         w.lift(); w.focus_force()
+    # Страховка: на Windows нове вікно інколи з'являється згорнутим (iconic)
+    # або поза екраном — розгортаємо і повертаємо в межі екрана.
+    for _d in (60, 300, 800):
+        w.after(_d, lambda _w=w: _dlg_ensure_visible(_w))
     return w
+
+
+def _dlg_ensure_visible(w):
+    try:
+        if not w.winfo_exists():
+            return
+        if w.state() in ('iconic', 'withdrawn'):
+            w.deiconify()
+        w.lift()
+        sw, sh = w.winfo_screenwidth(), w.winfo_screenheight()
+        x, y = w.winfo_x(), w.winfo_y()
+        ww, wh = w.winfo_width(), w.winfo_height()
+        if w.state() == 'normal' and (x < -ww + 80 or y < 0 or x > sw - 80 or y > sh - 80):
+            w.geometry(f"+{max(0, (sw - ww) // 2)}+{max(0, (sh - wh) // 2)}")
+    except Exception:
+        pass
 
 
 def _center_window(win, w, h, parent=None):
@@ -7639,6 +7899,334 @@ def _ls_release():
     _LS_STATE['username'] = None; _LS_STATE['token'] = None
 
 
+# ═══════════════════════════════════════════════════════════════════════
+#  Контакти користувача (email / телефон) та відновлення пароля по коду
+# ═══════════════════════════════════════════════════════════════════════
+import re as _re_acct
+import random as _rnd_acct
+import smtplib as _smtp_acct
+import ssl as _ssl_acct
+from email.message import EmailMessage as _EmailMsg_acct
+
+_ACCT_CODES = {}          # username(lower) -> {'code','exp','tries','sent','dest'}
+_ACCT_CODE_TTL = 600      # код діє 10 хв
+_ACCT_MAX_TRIES = 5
+_ACCT_RESEND_SEC = 60
+
+def _acct_norm_phone(s):
+    """+380XXXXXXXXX. Повертає '' якщо порожньо, None якщо некоректний."""
+    s = (s or '').strip()
+    if not s: return ''
+    d = _re_acct.sub(r'\D', '', s)
+    if d.startswith('00'): d = d[2:]
+    if len(d) == 10 and d.startswith('0'): d = '38' + d
+    elif len(d) == 9: d = '380' + d
+    if not (10 <= len(d) <= 15): return None
+    return '+' + d
+
+def _acct_valid_email(s):
+    return bool(_re_acct.fullmatch(r'[^@\s]+@[^@\s]+\.[^@\s]{2,}', (s or '').strip()))
+
+def _acct_ensure_cols():
+    from app.utils.db import query
+    query("ALTER TABLE users ADD COLUMN IF NOT EXISTS email TEXT", fetch=None)
+    query("ALTER TABLE users ADD COLUMN IF NOT EXISTS phone TEXT", fetch=None)
+
+def _acct_get_contacts(username=None, user_id=None):
+    """-> {'id','email','phone'} або None."""
+    from app.utils.db import query
+    _acct_ensure_cols()
+    if user_id is not None:
+        r = query("SELECT id, email, phone FROM users WHERE id=%s", (user_id,), fetch='one')
+    else:
+        r = query("SELECT id, email, phone FROM users WHERE lower(username)=lower(%s)", (username,), fetch='one')
+    return dict(r) if r else None
+
+def _acct_set_contacts(username, email, phone):
+    from app.utils.db import query
+    _acct_ensure_cols()
+    query("UPDATE users SET email=%s, phone=%s WHERE username=%s",
+          ((email or '').strip() or None, phone or None, username), fetch=None)
+
+def _acct_mask_email(e):
+    try:
+        n, d = e.split('@', 1)
+        return (n[:2] + '***' if len(n) > 2 else n[:1] + '***') + '@' + d
+    except Exception: return '***'
+
+def _acct_mask_phone(p):
+    p = p or ''
+    return (p[:4] + '*' * max(0, len(p) - 7) + p[-3:]) if len(p) > 7 else '***'
+
+def _acct_send_email(to, subject, body):
+    cfg = _load_app_settings()
+    host = (cfg.get('smtp_host') or '').strip()
+    if not host:
+        return False, "Не налаштовано пошту (SMTP). Налаштування → Користувачі → «✉ Відправка кодів»."
+    port = int(cfg.get('smtp_port') or 587)
+    user = (cfg.get('smtp_user') or '').strip()
+    pwd = cfg.get('smtp_pass') or ''
+    sender = (cfg.get('smtp_from') or user or '').strip()
+    m = _EmailMsg_acct()
+    m['Subject'] = subject; m['From'] = sender; m['To'] = to
+    m.set_content(body)
+    try:
+        if port == 465:
+            s = _smtp_acct.SMTP_SSL(host, port, timeout=15, context=_ssl_acct.create_default_context())
+        else:
+            s = _smtp_acct.SMTP(host, port, timeout=15)
+            s.ehlo()
+            if port != 25:
+                s.starttls(context=_ssl_acct.create_default_context()); s.ehlo()
+        with s:
+            if user: s.login(user, pwd)
+            s.send_message(m)
+        return True, ''
+    except Exception as e:
+        return False, f"Не вдалось надіслати лист: {e}"
+
+def _acct_send_sms(to, text):
+    """SMS через HTTP-шлюз: POST JSON {to, text} на sms_url (+ Bearer sms_token)."""
+    cfg = _load_app_settings()
+    import urllib.request as _ur
+    if (cfg.get('sms_provider') or 'turbosms') == 'turbosms':
+        tok = (cfg.get('sms_token') or '').strip()
+        sender = (cfg.get('sms_sender') or '').strip()
+        if not tok or not sender:
+            return False, "Не налаштовано TurboSMS (токен і ім'я відправника). Налаштування → Користувачі → «✉ Відправка кодів»."
+        req = _ur.Request('https://api.turbosms.ua/message/send.json',
+                          data=json.dumps({'recipients': [_re_acct.sub(r'\D', '', to)],
+                                           'sms': {'sender': sender, 'text': text}}).encode('utf-8'),
+                          headers={'Content-Type': 'application/json', 'Authorization': 'Bearer ' + tok},
+                          method='POST')
+        try:
+            with _ur.urlopen(req, timeout=15) as r:
+                d = json.loads(r.read().decode('utf-8', 'replace') or '{}')
+            if d.get('response_code') in (0, '0'): return True, ''
+            return False, f"TurboSMS: {d.get('response_status') or d}"
+        except Exception as e:
+            return False, f"Не вдалось надіслати SMS: {e}"
+    url = (cfg.get('sms_url') or '').strip()
+    if not url:
+        return False, "Не налаштовано SMS-шлюз. Налаштування → Користувачі → «✉ Відправка кодів»."
+    req = _ur.Request(url, data=json.dumps({'to': to, 'text': text}).encode('utf-8'),
+                      headers={'Content-Type': 'application/json'}, method='POST')
+    tok = (cfg.get('sms_token') or '').strip()
+    if tok: req.add_header('Authorization', 'Bearer ' + tok)
+    try:
+        with _ur.urlopen(req, timeout=15) as r:
+            if 200 <= r.status < 300: return True, ''
+            return False, f"SMS-шлюз повернув {r.status}"
+    except Exception as e:
+        return False, f"Не вдалось надіслати SMS: {e}"
+
+def _acct_send_code(username, channel, dest):
+    code = f"{_rnd_acct.SystemRandom().randrange(0, 10**6):06d}"
+    txt = f"Код підтвердження для зміни пароля: {code}. Діє 10 хвилин. Якщо це не ви — ігноруйте."
+    ok, msg = (_acct_send_email(dest, "Код підтвердження", txt) if channel == 'email'
+               else _acct_send_sms(dest, txt))
+    if ok:
+        _ACCT_CODES[username.lower()] = {'code': code, 'exp': _time_mod.time() + _ACCT_CODE_TTL,
+                                         'tries': 0, 'sent': _time_mod.time(), 'dest': dest}
+    return ok, msg
+
+def _acct_check_code(username, code):
+    """-> (ok, msg)"""
+    d = _ACCT_CODES.get(username.lower())
+    if not d: return False, "Спершу надішліть код"
+    if _time_mod.time() > d['exp']:
+        _ACCT_CODES.pop(username.lower(), None); return False, "Код прострочено — надішліть новий"
+    d['tries'] += 1
+    if d['tries'] > _ACCT_MAX_TRIES:
+        _ACCT_CODES.pop(username.lower(), None); return False, "Забагато спроб — надішліть новий код"
+    if code.strip() != d['code']: return False, f"Невірний код (залишилось спроб: {_ACCT_MAX_TRIES - d['tries']})"
+    return True, ''
+
+def _acct_delivery_settings_dlg(parent):
+    win = dlg_win(parent, "✉ Відправка кодів", "480x700")
+    f = card(win); f.pack(fill='both', expand=True, padx=15, pady=15)
+    cfg = _load_app_settings(); flds = {}
+    def sec(t): lbl(f, t, 12, True, C['accent']).pack(anchor='w', padx=12, pady=(8, 2))
+    def fld(label, key, show=None):
+        r = row_frm(f)
+        ctk.CTkLabel(r, text=label, font=('Segoe UI', 11), text_color=C['text2'], width=130, anchor='w').pack(side='left')
+        e = ent(r, w=260, show=show); e.insert(0, str(cfg.get(key) or '')); e.pack(side='left'); flds[key] = e
+    sec("Пошта (SMTP)")
+    lbl(f, "Gmail: smtp.gmail.com, порт 587, пароль — «пароль додатка» Google", 9, color=C['text2']).pack(anchor='w', padx=12)
+    fld("Сервер", 'smtp_host'); fld("Порт (587/465)", 'smtp_port'); fld("Логін", 'smtp_user')
+    fld("Пароль", 'smtp_pass', '*'); fld("Від кого (From)", 'smtp_from')
+    sec("SMS")
+    _pv = ctk.StringVar(value=cfg.get('sms_provider') or 'turbosms')
+    pr = row_frm(f)
+    ctk.CTkLabel(pr, text="Сервіс", font=('Segoe UI', 11), text_color=C['text2'], width=130, anchor='w').pack(side='left')
+    ctk.CTkSegmentedButton(pr, values=['turbosms', 'generic'], variable=_pv, width=260).pack(side='left')
+    lbl(f, "turbosms: токен з кабінету turbosms.ua + ім'я відправника;\ngeneric: URL, що приймає POST JSON {to,text}", 9, color=C['text2']).pack(anchor='w', padx=12)
+    fld("Токен (Bearer)", 'sms_token', '*'); fld("Ім'я відправника", 'sms_sender'); fld("URL (generic)", 'sms_url')
+    def save():
+        _d = {k: e.get().strip() for k, e in flds.items()}
+        _d['sms_provider'] = _pv.get()
+        _save_app_settings(_d)
+        messagebox.showinfo("✅", "Збережено", parent=win); win.destroy()
+    btn(f, "💾 Зберегти", save, height=40).pack(fill='x', padx=10, pady=(14, 4))
+
+def _acct_forgot_password_dlg(parent, username_hint='', locked=False):
+    win = dlg_win(parent, "🔑 Зміна пароля" if locked else "🔑 Відновлення пароля", "440x470")
+    f = card(win); f.pack(fill='both', expand=True, padx=15, pady=15)
+    lbl(f, "🔑  Зміна пароля" if locked else "🔑  Відновлення пароля", 15, True, C['accent']).pack(anchor='w', padx=12, pady=(10, 2))
+    lbl(f, "Код підтвердження надійде на email або телефон,\nвказаний у вашому профілі.",
+        10, color=C['text2']).pack(anchor='w', padx=12, pady=(0, 8))
+    r = row_frm(f)
+    ctk.CTkLabel(r, text="Логін", font=('Segoe UI', 11), text_color=C['text2'], width=130, anchor='w').pack(side='left')
+    e_user = ent(r, w=230); e_user.insert(0, username_hint or ''); e_user.pack(side='left')
+    if locked: e_user.configure(state='disabled')
+    chan = ctk.StringVar(value='email')
+    ch_row = row_frm(f)
+    ctk.CTkLabel(ch_row, text="Надіслати на", font=('Segoe UI', 11), text_color=C['text2'], width=130, anchor='w').pack(side='left')
+    ctk.CTkSegmentedButton(ch_row, values=['email', 'phone'], variable=chan, width=230).pack(side='left')
+    status = lbl(f, "", 10); status.pack(anchor='w', padx=12, pady=(6, 0))
+    try: status.configure(wraplength=380, justify='left')
+    except Exception: pass
+    send_btn = btn(f, "📨 Надіслати код", lambda: do_send(), height=36)
+    send_btn.pack(fill='x', padx=10, pady=(6, 8))
+    r2 = row_frm(f)
+    ctk.CTkLabel(r2, text="Код з повідомлення", font=('Segoe UI', 11), text_color=C['text2'], width=130, anchor='w').pack(side='left')
+    e_code = ent(r2, w=230); e_code.pack(side='left')
+    r3 = row_frm(f)
+    ctk.CTkLabel(r3, text="Новий пароль", font=('Segoe UI', 11), text_color=C['text2'], width=130, anchor='w').pack(side='left')
+    e_p1 = ent(r3, w=230, show='*'); e_p1.pack(side='left')
+    r4 = row_frm(f)
+    ctk.CTkLabel(r4, text="Повторити пароль", font=('Segoe UI', 11), text_color=C['text2'], width=130, anchor='w').pack(side='left')
+    e_p2 = ent(r4, w=230, show='*'); e_p2.pack(side='left')
+
+    def say(t, ok=False):
+        try: status.configure(text=t, text_color=C['green'] if ok else C['red'])
+        except Exception: pass
+
+    def do_send():
+        u = e_user.get().strip()
+        if not u: say("Введіть логін"); return
+        old = _ACCT_CODES.get(u.lower())
+        if old and _time_mod.time() - old['sent'] < _ACCT_RESEND_SEC:
+            say(f"Повторно можна через {int(_ACCT_RESEND_SEC - (_time_mod.time() - old['sent']))} с"); return
+        send_btn.configure(state='disabled'); say("⏳ Надсилаю...", True)
+        ch = chan.get()
+        def work():
+            try:
+                c = _acct_get_contacts(username=u)
+                dest = (c or {}).get('email' if ch == 'email' else 'phone')
+                if not c or not dest:
+                    res = ('nocontact', None)
+                else:
+                    ok, msg = _acct_send_code(u, ch, dest)
+                    res = ('ok' if ok else 'err', msg if not ok else
+                           (_acct_mask_email(dest) if ch == 'email' else _acct_mask_phone(dest)))
+            except Exception as ex:
+                res = ('err', str(ex))
+            def done():
+                try:
+                    send_btn.configure(state='normal')
+                    if res[0] == 'ok': say(f"✓ Код надіслано на {res[1]}", True)
+                    elif res[0] == 'nocontact':
+                        say("Для цього логіна не вказано такий контакт.\nЗверніться до адміністратора.")
+                    else: say(res[1] or "Помилка")
+                except Exception: pass
+            try: win.after(0, done)
+            except Exception: pass
+        _thr.Thread(target=work, daemon=True).start()
+
+    def do_reset():
+        u = e_user.get().strip()
+        p1, p2 = e_p1.get(), e_p2.get()
+        if not u: say("Введіть логін"); return
+        if len(p1) < 4: say("Пароль має бути не менше 4 символів"); return
+        if p1 != p2: say("Паролі не збігаються"); return
+        ok, msg = _acct_check_code(u, e_code.get())
+        if not ok: say(msg); return
+        try:
+            from app.utils.db import query
+            query("UPDATE users SET password=%s WHERE lower(username)=lower(%s)", (p1, u), fetch=None)
+        except Exception as ex:
+            say(f"Не вдалось зберегти: {ex}"); return
+        _ACCT_CODES.pop(u.lower(), None)
+        messagebox.showinfo("✅", "Пароль змінено. Тепер можна увійти.", parent=win)
+        win.destroy()
+
+    btn(f, "✅ Змінити пароль", do_reset, C['green'], height=40).pack(fill='x', padx=10, pady=(10, 4))
+    btn(f, "Скасувати", win.destroy, C['card2'], height=32).pack(fill='x', padx=10)
+
+
+def _theme_strip(parent, before=None):
+    """Святкова смужка над верхньою панеллю: вітання + малюнок (ялинки/гірлянда або тюльпани)."""
+    import math, random
+    key = _THEME_KEY
+    H = 46
+    cv = tk.Canvas(parent, height=H, bg=C['bg'], highlightthickness=0, bd=0)
+    cv.pack(side='top', fill='x', **({'before': before} if before is not None else {}))
+
+    def tulip(x, h, col, dark):
+        base = H + 2; top = base - h
+        cv.create_line(x, base, x, top + 6, fill='#3aa655', width=2)
+        cv.create_polygon(x, base - h * 0.15, x - 11, base - h * 0.55, x - 3, base - h * 0.2,
+                          fill='#2e8b47', outline='', smooth=True)
+        cv.create_polygon(x, base - h * 0.2, x + 11, base - h * 0.6, x + 3, base - h * 0.25,
+                          fill='#3aa655', outline='', smooth=True)
+        w, ch = 8, 13
+        cv.create_polygon(x - w, top - ch * .9, x - w * .5, top - ch * .4, x, top - ch * 1.2,
+                          x + w * .5, top - ch * .4, x + w, top - ch * .9, x + w * .9, top + ch * .3,
+                          x, top + ch * .75, x - w * .9, top + ch * .3,
+                          fill=col, outline=dark, smooth=False)
+        cv.create_polygon(x, top - ch * 1.2, x + w * .45, top - ch * .2, x, top + ch * .7,
+                          x - w * .45, top - ch * .2, fill=dark, outline='', smooth=True, stipple='gray50')
+
+    def fir(x, h):
+        base = H + 1
+        cv.create_rectangle(x - 2, base - 5, x + 2, base, fill='#6b4423', outline='')
+        for i in range(3):
+            y1 = base - 5 - i * h * 0.27
+            wd = h * (0.42 - i * 0.09)
+            cv.create_polygon(x, y1 - h * 0.34, x - wd, y1, x + wd, y1, fill='#1f8a4c', outline='#145c32')
+            cv.create_polygon(x, y1 - h * 0.34, x - wd * .35, y1 - h * .2, x + wd * .35, y1 - h * .2,
+                              fill='#ffffff', outline='')
+        cv.create_text(x, base - 5 - 3 * h * 0.27 - h * 0.18, text='★', fill='#f1c40f', font=('Segoe UI', 9))
+
+    def draw(_e=None):
+        cv.delete('all')
+        w = max(cv.winfo_width(), 400)
+        rnd = random.Random(7)
+        if key == 'newyear':
+            seg = 96
+            bulbs = ['#e74c3c', '#f1c40f', '#3fa7e0', '#2ecc71', '#ffffff']
+            for i in range(int(w // seg) + 1):
+                x0 = i * seg
+                pts = []
+                for j in range(13):
+                    pts += [x0 + seg * j / 12, 4 + 8 * math.sin(math.pi * j / 12)]
+                cv.create_line(*pts, fill='#4a6a90', width=1, smooth=True)
+                for j in (2, 4, 6, 8, 10):
+                    x = x0 + seg * j / 12; y = 4 + 8 * math.sin(math.pi * j / 12)
+                    cv.create_oval(x - 3, y, x + 3, y + 8, fill=bulbs[(i * 5 + j) % 5], outline='')
+            x = 20
+            while x < w:
+                fir(x, rnd.randint(22, 30)); x += rnd.randint(34, 52)
+            for _ in range(int(w / 40)):
+                cv.create_text(rnd.randint(0, w), rnd.randint(14, H - 6), text='❄', fill='#cfe8ff',
+                               font=('Segoe UI', rnd.choice((7, 8, 9))))
+            greet, fg = "🎄  З Новим роком і Різдвом Христовим!  🎄", '#ffffff'
+        else:
+            cols = [('#ff5fa2', '#c2185b'), ('#ff8fc4', '#d81b78'), ('#ffd23f', '#e0a800'),
+                    ('#ff4d6d', '#b0153a'), ('#c77dff', '#8e3fd1'), ('#ffffff', '#d0a0c0')]
+            x = 14
+            while x < w:
+                c1, c2 = rnd.choice(cols)
+                tulip(x, rnd.randint(12, 22), c1, c2); x += rnd.randint(22, 34)
+            greet, fg = "🌷  З 8 Березня! Щастя, краси й весняного настрою!  🌷", '#ffffff'
+        # вітання по центру на «плашці»
+        cv.create_text(w // 2, 17, text=greet, fill=fg, font=('Segoe UI', 15))
+    cv.bind('<Configure>', draw)
+    cv.after(200, draw)
+    return cv
+
+
 class SetupWindow(ctk.CTk):
     def __init__(self):
         try: log_info("[STARTUP] SetupWindow.__init__: початок (запуск програми)")
@@ -7658,17 +8246,9 @@ class SetupWindow(ctk.CTk):
         self._build()
         self.update_idletasks()
         sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
-        _saved_geom, _saved_state = self._load_setup_geom()
-        if _saved_geom:
-            self.geometry(_saved_geom)
-        else:
-            w, h = min(520, sw - 40), min(620, sh - 40)
-            x = (sw - w) // 2; y = (sh - h) // 2
-            self.geometry(f"{w}x{h}+{x}+{y}")
-        if _saved_state == 'zoomed':
-            try: self.state('zoomed')
-            except Exception: pass
-        self.minsize(400, 480)
+        # Вікно входу — компактне, розмір за вмістом (збережену геометрію не застосовуємо)
+        self._fit_login_window(center=True)
+        self.minsize(400, 300)
         self.protocol("WM_DELETE_WINDOW", self._on_setup_close)
         self._geom_save_job = None
         def _on_cfg(e):
@@ -7678,12 +8258,34 @@ class SetupWindow(ctk.CTk):
                 self._geom_save_job = self.after(400, self._save_setup_geom)
             except Exception: pass
         self.bind('<Configure>', _on_cfg)
+        self.after(700, self._auto_login_after_update)
         try:
             log_info(f"[STARTUP] SetupWindow.__init__: вікно входу намальоване за "
                      f"{(_time_mod.monotonic()-_setup_t0)*1000:.0f}мс — очікую дію користувача")
         except Exception: pass
 
     # ── Розмір/позиція вікна входу — запам'ятовуються між запусками ────────
+    def _auto_login_after_update(self):
+        """Після автоматичного оновлення — сам входить під тим же користувачем (дані діють 3 хв)."""
+        try:
+            import time as _tal
+            st = _load_app_settings() or {}
+            d = st.get('post_update_login')
+            if not d: return
+            _save_app_settings({'post_update_login': None})       # одноразово
+            if _tal.time() - float(d.get('ts') or 0) > 180: return
+            _save_app_settings({'post_update_tab': d.get('tab') or 'dashboard', 'post_update_tab_ts': _tal.time()})
+            if not d.get('u') or not d.get('p'): return
+            try: self.e_user.set(d['u'])
+            except Exception: pass
+            try:
+                self.e_pass.delete(0, 'end'); self.e_pass.insert(0, d['p'])
+            except Exception: pass
+            self.after(200, self._login)
+        except Exception as e:
+            try: log_error("_auto_login_after_update", e)
+            except Exception: pass
+
     def _setup_geom_path(self):
         p = os.path.join(get_data_dir(), 'setup_window_geom.json')
         try: os.makedirs(os.path.dirname(p), exist_ok=True)
@@ -7721,16 +8323,44 @@ class SetupWindow(ctk.CTk):
         except Exception: pass
         self.destroy()
 
+    def _fit_login_window(self, center=False):
+        """Розмір вікна входу — по вмісту (компактне, як у старій програмі);
+        з F9 розширюється під параметри підключення."""
+        try:
+            self.update_idletasks()
+            hdr, pcard, db, lg = self._fit_refs
+            sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
+            h = pcard.winfo_reqheight() + lg.winfo_reqheight() + 56 + (46 if _THEME_KEY != 'default' else 0)
+            if self._adv_shown:
+                h += hdr.winfo_reqheight() + db.winfo_reqheight() + 30
+            w = 560 if self._adv_shown else 480
+            w = min(w, sw - 40); h = min(max(h, 300), sh - 80)
+            if center or not self.winfo_viewable():
+                x = (sw - w) // 2; y = max((sh - h) // 2 - 20, 0)
+            else:
+                x = self.winfo_x(); y = self.winfo_y()
+                y = min(y, max(sh - h - 60, 0))
+            self.geometry(f"{w}x{h}+{x}+{y}")
+        except Exception as _e:
+            try: log_error("_fit_login_window", _e)
+            except Exception: pass
+
     def _build(self):
         # Прокручуваний контейнер
+        if _THEME_KEY != 'default':
+            try: _theme_strip(self)
+            except Exception: pass
         scroll = ctk.CTkScrollableFrame(self, fg_color=C['bg'])
         scroll.pack(fill='both', expand=True)
 
-        hdr = card(scroll); hdr.pack(fill='x', padx=25, pady=(20,8))
+        # За замовчуванням видно лише: вибір готелю, логін і пароль.
+        # Решта (заголовок, параметри БД, «Забули пароль», реєстрація) — по F2.
+        hdr = card(scroll)   # показується по F2
         lbl(hdr, f"🏨 {_HOTEL_INFO.get('name','Готель Королівська Бочка')}", 26, True, C['accent']).pack(pady=(15,3))
         lbl(hdr,"Система управління готелем",12,color=C['text2']).pack(pady=(0,15))
 
-        db = card(scroll); db.pack(fill='x', padx=25, pady=5)
+        pcard = card(scroll); pcard.pack(fill='x', padx=25, pady=(20,5))
+        db = card(scroll)   # параметри БД — показуються по F2
         _db_hdr = ctk.CTkFrame(db, fg_color='transparent'); _db_hdr.pack(fill='x', padx=12, pady=(10,6))
         lbl(_db_hdr,"⚙️  База даних",13,True).pack(side='left')
 
@@ -7760,7 +8390,7 @@ class SetupWindow(ctk.CTk):
         # одним поглядом, не розгортаючи все. Порт/Назва БД/кнопки — нижче,
         # у частині, що згортається. ──────────────────────────────────────
         _profiles = self._load_profiles()
-        _prof_row = row_frm(db)
+        _prof_row = row_frm(pcard)
         ctk.CTkLabel(_prof_row,text="Готель",font=('Segoe UI',11),text_color=C['text2'],width=90,anchor='w').pack(side='left')
         _prof_names = ["— обрати профіль —"] + [p.get('name','?') for p in _profiles]
         self._prof_var = tk.StringVar(value=_prof_names[0])
@@ -7806,7 +8436,9 @@ class SetupWindow(ctk.CTk):
             _db_toggle_btn.configure(text="▾ Сховати")
 
         lg = card(scroll); lg.pack(fill='x', padx=25, pady=5)
-        lbl(lg,"🔐  Вхід",13,True).pack(anchor='w', padx=12, pady=(10,6))
+        lbl(lg,"🔐  Вхід",13,True).pack(anchor='w', padx=12, pady=(10,2))
+        lbl(lg,"Для роботи в системі Вам необхідно вказати свої логін та пароль,\nа потім натиснути кнопку «Увійти»",
+            10,color=C['text2']).pack(anchor='w', padx=12, pady=(0,8))
         f1=row_frm(lg); ctk.CTkLabel(f1,text="Логін",font=('Segoe UI',11),text_color=C['text2'],width=80,anchor='w').pack(side='left')
         _login_hist = self._load_login_history()
         self.e_user = ctk.CTkComboBox(f1, values=_login_hist, width=310,
@@ -7835,16 +8467,58 @@ class SetupWindow(ctk.CTk):
             self.e_user.set(_lc.get('username',''))
             self.e_pass.insert(0, _lc.get('password',''))
             self._remember_var.set(True)
-        btn(lg,"▶  Увійти",self._login,height=42).pack(fill='x',padx=12,pady=(6,6))
+        _login_btn = btn(lg,"▶  Увійти",self._login,height=42)
+        _login_btn.pack(fill='x',padx=12,pady=(6,14))
         self.e_pass.bind('<Return>', lambda e: self._login())
+        _forgot_btn = ctk.CTkButton(lg, text="🔑  Забули пароль?",
+                      command=lambda: _acct_forgot_password_dlg(self, self.e_user.get().strip()),
+                      fg_color='transparent', hover_color=C['card2'],
+                      text_color=C['accent'], font=('Segoe UI',11,'underline'),
+                      height=26)
         # ── Реєстрація нового рецепціоніста прямо з екрана входу ───────
         # Роль тут навмисно завжди 'receptionist' — власник/адмін-ролі
         # створюються тільки в Налаштування → Користувачі, вже під логіном.
-        ctk.CTkButton(lg, text="➕  Зареєструвати нового рецепціоніста",
+        _reg_btn = ctk.CTkButton(lg, text="➕  Зареєструвати нового рецепціоніста",
                       command=self._register_receptionist_dlg,
                       fg_color='transparent', hover_color=C['card2'],
                       text_color=C['accent'], font=('Segoe UI',11,'underline'),
-                      height=30).pack(fill='x', padx=12, pady=(0,15))
+                      height=30)
+
+        # ── F9: показати / сховати все «інше» ──
+        self._adv_shown = False
+        self._fit_refs = (hdr, pcard, db, lg)
+        def _toggle_adv(event=None):
+          try:
+            if not self._adv_shown:
+                hdr.pack(fill='x', padx=25, pady=(20,8), before=pcard)
+                pcard.pack_configure(pady=5)
+                db.pack(fill='x', padx=25, pady=5, before=lg)
+                _login_btn.pack_configure(pady=(6,6))
+                _forgot_btn.pack(fill='x', padx=12, pady=(0,0), after=_login_btn)
+                _reg_btn.pack(fill='x', padx=12, pady=(0,15), after=_forgot_btn)
+                self._adv_shown = True
+            else:
+                hdr.pack_forget(); db.pack_forget()
+                _forgot_btn.pack_forget(); _reg_btn.pack_forget()
+                pcard.pack_configure(pady=(20,5))
+                _login_btn.pack_configure(pady=(6,14))
+                self._adv_shown = False
+            self.after(30, self._fit_login_window)
+          except Exception as _e_adv:
+            try: log_error("login F9 toggle", _e_adv)
+            except Exception: pass
+          return 'break'
+        self._toggle_adv = _toggle_adv
+        self.bind('<F9>', _toggle_adv)
+        for _w in (getattr(self.e_user, '_entry', None), self.e_pass, getattr(self.e_pass, '_entry', None)):
+            try:
+                if _w is not None: _w.bind('<F9>', _toggle_adv)
+            except Exception: pass
+        # глобально на час існування вікна входу (фокус у списку/комбобоксі не губить клавішу)
+        try:
+            _bid = self.bind_all('<F9>', _toggle_adv, add='+')
+            self.bind('<Destroy>', lambda e: (self.unbind_all('<F9>') if e.widget is self else None), add='+')
+        except Exception: pass
         # Відступ знизу щоб кнопка не обрізалась
         ctk.CTkFrame(scroll, fg_color='transparent', height=20).pack()
 
@@ -8211,7 +8885,7 @@ class SetupWindow(ctk.CTk):
         входу — без потреби спершу заходити під адміном. Використовує ту саму
         save_user(), якою користується Налаштування → Користувачі, тож новий
         акаунт одразу з'являється і там."""
-        win = dlg_win(self, "📋 Реєстрація рецепціоніста", "430x430")
+        win = dlg_win(self, "📋 Реєстрація рецепціоніста", "430x520")
         f = card(win); f.pack(fill='both', expand=True, padx=15, pady=15)
         lbl(f, "👤  Новий рецепціоніст", 15, True, C['accent']).pack(anchor='w', padx=12, pady=(10,2))
         lbl(f, "Обліковий запис буде створено з роллю «Рецепціоніст».",
@@ -8220,7 +8894,9 @@ class SetupWindow(ctk.CTk):
         for lt, key, show in [("Ім'я та прізвище *", 'full_name', None),
                                ("Логін *", 'username', None),
                                ("Пароль *", 'password', '*'),
-                               ("Повторити пароль *", 'password2', '*')]:
+                               ("Повторити пароль *", 'password2', '*'),
+                               ("Email (для відновлення)", 'email', None),
+                               ("Телефон (для відновлення)", 'phone', None)]:
             r = row_frm(f)
             ctk.CTkLabel(r, text=lt, font=('Segoe UI',11), text_color=C['text2'],
                         width=155, anchor='w').pack(side='left')
@@ -8240,12 +8916,21 @@ class SetupWindow(ctk.CTk):
                 messagebox.showerror("", "Пароль має бути не менше 4 символів"); return
             if password != password2:
                 messagebox.showerror("", "Паролі не збігаються"); return
+            email = flds['email'].get().strip()
+            phone = _acct_norm_phone(flds['phone'].get())
+            if not email and not phone:
+                messagebox.showerror("", "Вкажіть email або телефон — на нього надходитиме код для відновлення пароля"); return
+            if email and not _acct_valid_email(email):
+                messagebox.showerror("", "Некоректний email"); return
+            if phone is None:
+                messagebox.showerror("", "Некоректний телефон (напр. +380671234567)"); return
 
             def _do_save():
                 from app.modules.logic import save_user
                 save_user({'username': username, 'password': password,
                            'full_name': full_name, 'role': 'receptionist',
                            'active': True}, None)
+                _acct_set_contacts(username, email, phone)
 
             def _on_success(_r):
                 try:
@@ -8320,6 +9005,11 @@ class SetupWindow(ctk.CTk):
 
             role = u.get('role','')
             username = u.get('username','')
+            # Віддалене блокування (розробника це не стосується)
+            if not _is_developer(username):
+                _lk, _lk_msg = get_app_lock()
+                if _lk:
+                    messagebox.showerror("🔒 Програму заблоковано", _lk_msg); return
 
             # ── Одна активна сесія на логін (див. db.py: check_and_register_session) ──
             # Пропускаємо цю перевірку лише в офлайн-режимі (БД недоступна
@@ -8487,6 +9177,8 @@ _NAV_ITEMS = [
     ("📈","Звіти","reports"),
     ("👥","Відвідувачі","visitors"),
     ("📒","База гостей","guestdb"),
+    ("🍽","Оновлення меню","menuupd"),
+    ("💲","Зміна цін номерів","roomprices"),
     ("💬","Чат","chat"),
     ("⚙️","Налаштування","settings"),
 ]
@@ -8508,6 +9200,8 @@ _NAV_ICON_COLORS = {
     "reports":    "#5B9BD5",
     "visitors":   "#B07EE0",
     "guestdb":    "#5FA8D3",
+    "menuupd":    "#E8A24F",
+    "roomprices": "#52C97A",
     "chat":       "#4FC3F7",
     "settings":   "#9AA5B1",
 }
@@ -11343,6 +12037,7 @@ def _build_invoices_history_into(p):
     bot = tk.Frame(p, bg=C['bg']); bot.pack(side='bottom', fill='x', padx=10, pady=(6, 10))
     btn(bot, "🖨️ Відкрити / Друк", _reprint, C['accent'], 170, height=36).pack(side='left', padx=4)
     btn(bot, "✏️ Редагувати", _edit, C['card2'], 150, height=36).pack(side='left', padx=4)
+    btn(bot, "🗑 Видалити", lambda: _invoice_delete_selected(tree, _rows_cache, _refresh), C['red'], 130, height=36).pack(side='left', padx=4)
     btn(bot, "🔄 Оновити", _refresh, C['card2'], 130, height=36).pack(side='left', padx=4)
     ff.pack(fill='both', expand=True, padx=10, pady=6)
     p.after(80, _refresh)
@@ -11379,37 +12074,51 @@ class NavButton(tk.Frame):
     тож збільшити лише емодзі-іконку, не зачепивши розмір назви, іншим
     способом не вийде. Підтримує .configure(fg_color=, text_color=),
     щоб не переписувати код, який керує підсвіткою активного пункту."""
-    def __init__(self, parent, icon, name, icon_color, command, bg_color, hover_color, icon_img=None):
+    def __init__(self, parent, icon, name, icon_color, command, bg_color, hover_color, icon_img=None, horizontal=False):
         super().__init__(parent, bg=bg_color, cursor='hand2')
+        self._horizontal = horizontal
         self._icon_img = icon_img   # тримаємо посилання, щоб картинку не прибрав збирач сміття
         self._fg_color = 'transparent'
         self._bg_normal = bg_color
         self._hover_color = hover_color
         self._command = command
+        # КОМПАКТНО: пункти меню щільно один за одним зверху (всі 19 вміщаються без прокрутки,
+        # знизу лишається вільне місце)
         if icon_img is not None:
             self.icon_lbl = tk.Label(self, image=icon_img, bg=bg_color, bd=0)
-            self.icon_lbl.pack(side='left', padx=(10, 6), pady=3)
+            self.icon_lbl.pack(side='left', padx=((6, 4) if horizontal else (8, 5)), pady=1)
         else:
-            self.icon_lbl = tk.Label(self, text=icon, font=('Segoe UI Emoji', 16),
+            self.icon_lbl = tk.Label(self, text=icon, font=('Segoe UI Emoji', 13),
                                       bg=bg_color, fg=icon_color)
-            self.icon_lbl.pack(side='left', padx=(12, 6), pady=6)
-        self.text_lbl = tk.Label(self, text=name, font=('Segoe UI', 12, 'bold'),
+            self.icon_lbl.pack(side='left', padx=(10, 5), pady=2)
+        self.text_lbl = tk.Label(self, text=name, font=('Segoe UI', 11, 'bold'),
                                   bg=bg_color, fg=icon_color, anchor='w')
-        self.text_lbl.pack(side='left', fill='both', expand=True, pady=6)
+        if horizontal:
+            self.text_lbl.configure(font=('Segoe UI', 10, 'bold'))
+            self.text_lbl.pack(side='left', padx=(0, 7), pady=2)
+        else:
+            self.text_lbl.pack(side='left', fill='both', expand=True, pady=2)
         for w in (self, self.icon_lbl, self.text_lbl):
             w.bind('<Button-1>', lambda e: self._command())
             w.bind('<Enter>', self._on_enter)
             w.bind('<Leave>', self._on_leave)
         self._name = name
-        self._fit_size = 12
-        self.text_lbl.bind('<Configure>', self._fit_text, add='+')
+        self._fit_size = 11
+        if not horizontal:
+            self.text_lbl.bind('<Configure>', self._fit_text, add='+')
 
     def set_label(self, text):
         """Змінює підпис (напр. «Чат (3)» з лічильником непрочитаних)."""
+        if text == getattr(self, '_name', None) and self.text_lbl.cget('text') == text:
+            return          # той самий підпис (опитувач чату викликає щоразу) — нічого не перемальовуємо
         self._name = text
         self.text_lbl.configure(text=text)
-        self._fit_size = 12
-        self._fit_text()
+        self._fit_size = 11
+        if self._horizontal:
+            try: self.master.event_generate('<<NavRewrap>>')
+            except Exception: pass
+        else:
+            self._fit_text()
 
     def _fit_text(self, e=None):
         """Автопідбір: якщо назва пункту не вміщується по ширині — зменшуємо шрифт
@@ -11418,7 +12127,7 @@ class NavButton(tk.Frame):
             import tkinter.font as _tkf
             avail = self.text_lbl.winfo_width() - 6
             if avail <= 20: return
-            size = 12
+            size = 11
             while size > 9:
                 if _tkf.Font(family='Segoe UI', size=size, weight='bold').measure(self._name) <= avail:
                     break
@@ -11473,6 +12182,26 @@ class HotelApp(ctk.CTk):
         except Exception:
             pass
         import sys; sys.exit(0)
+
+    def _lock_watch(self):
+        """Раз на 20 с перевіряє віддалене блокування; якщо заблоковано — закриває програму."""
+        if getattr(self, '_lock_shown', False): return
+        def work():
+            try: lk, msg = get_app_lock()
+            except Exception: lk, msg = False, ''
+            if lk and not _is_developer(self.user):
+                try: self.after(0, lambda: self._lock_trigger(msg))
+                except Exception: pass
+        _thr.Thread(target=work, daemon=True).start()
+        try: self.after(20000, self._lock_watch)
+        except Exception: pass
+
+    def _lock_trigger(self, msg):
+        if getattr(self, '_lock_shown', False): return
+        self._lock_shown = True
+        try: messagebox.showerror("🔒 Програму заблоковано", msg or _LOCK_DEFAULT_MSG)
+        except Exception: pass
+        self._quit()
 
     def _release_session_and_stop_heartbeat(self):
         """Звільняє сесію цього логіна (щоб інший комп'ютер міг одразу
@@ -11749,7 +12478,7 @@ class HotelApp(ctk.CTk):
         except Exception:
             pass
 
-    def _run_update(self, src_path):
+    def _run_update(self, src_path, silent=False):
         """Копіює src_path у всі цільові файли (ті самі що в ручному оновленні) і перезапускає."""
         import os as _ou, shutil as _shu, sys as _syu, subprocess as _spu
         import tkinter.messagebox as _mbu
@@ -11763,6 +12492,16 @@ class HotelApp(ctk.CTk):
                 return
         except Exception as _ve:
             _mbu.showerror("Помилка", "Не вдалось перевірити файл: " + str(_ve)); return
+        # Файл має бути цілим, синтаксично правильним Python — інакше не чіпаємо програму
+        try:
+            with open(src_path, 'rb') as _tf2:
+                compile(_tf2.read(), 'main_window.py', 'exec')
+        except Exception as _ce0:
+            try: log_error("_run_update: пошкоджений файл оновлення", _ce0)
+            except Exception: pass
+            if not silent:
+                _mbu.showerror("Помилка оновлення", "Файл оновлення пошкоджений (синтаксична помилка). Оновлення скасовано.")
+            return
 
         # Ті самі цільові шляхи що й у ручному оновленні
         def _get_targets():
@@ -11791,7 +12530,7 @@ class HotelApp(ctk.CTk):
         _ts_str = "\n".join("  " + chr(8226) + " " + t for t in _targets)
         _sz = _ou.path.getsize(src_path) // 1024
 
-        if not _mbu.askyesno("Замінити файл програми?",
+        if not silent and not _mbu.askyesno("Замінити файл програми?",
             "Звідки: main_window.py  (" + str(_sz) + " КБ)\n\nКуди:\n" + _ts_str +
             "\n\nФайл буде замінено і програма перезапуститься автоматично.\n"
             "Збірка EXE НЕ потрібна " + chr(8212) + " просто перезапуск."):
@@ -11820,6 +12559,169 @@ class HotelApp(ctk.CTk):
         except Exception:
             _mbu.showinfo("Оновлено", "Оновлено " + str(_ok) + " файлів.\nПерезапустіть програму вручну.")
 
+
+    def _update_with_progress(self, raw=None, dl_url=None):
+        """Вікно з лінією прогресу: завантаження → перевірка → встановлення → перезапуск.
+        Після перезапуску програма сама входить під тим же користувачем і відкриває ту ж вкладку."""
+        import threading as _thp, tempfile as _tfp, os as _osp, time as _tmp_t
+        if getattr(self, '_upd_prog_active', False):
+            return
+        self._upd_prog_active = True
+        win = ctk.CTkToplevel(self)
+        win.title("Оновлення програми")
+        win.configure(fg_color=C['bg'])
+        win.resizable(False, False)
+        try:
+            self.update_idletasks()
+            x = self.winfo_rootx() + (self.winfo_width() - 460) // 2
+            y = self.winfo_rooty() + (self.winfo_height() - 170) // 3
+            win.geometry(f"460x170+{max(x,0)}+{max(y,0)}")
+        except Exception:
+            win.geometry("460x170")
+        try: win.transient(self); win.grab_set()
+        except Exception: pass
+        win.protocol("WM_DELETE_WINDOW", lambda: None)
+        title = lbl(win, "⬇️  Завантаження оновлення…", 14, True); title.pack(pady=(22, 8))
+        bar = ctk.CTkProgressBar(win, width=380, height=14, progress_color=C['green']); bar.pack(pady=4); bar.set(0)
+        sub = lbl(win, "", 11, color=C['text2']); sub.pack(pady=(6, 0))
+        st = {'target': 0.0, 'disp': 0.0, 'stage': 'download', 'err': None, 'tmp': None, 'done': False}
+
+        def worker():
+            try:
+                data = raw
+                if data is None:
+                    import urllib.request as _urp
+                    op = _urp.build_opener(_urp.HTTPCookieProcessor())
+                    rq = _urp.Request(dl_url, headers={"User-Agent": "Mozilla/5.0"})
+                    with op.open(rq, timeout=60) as r:
+                        total = int(r.headers.get('Content-Length') or 0)
+                        buf = bytearray()
+                        while True:
+                            ch = r.read(65536)
+                            if not ch: break
+                            buf += ch
+                            if total: st['target'] = 0.6 * len(buf) / total
+                    data = bytes(buf)
+                st['target'] = 0.6
+                st['stage'] = 'verify'
+                if len(data) < 100000:
+                    raise RuntimeError("Завантажений файл замалий — схоже, це не програма.")
+                compile(data, 'main_window.py', 'exec')
+                st['target'] = 0.7
+                tmp = _osp.path.join(_tfp.gettempdir(), 'main_window_update.py')
+                with open(tmp, 'wb') as f: f.write(data)
+                st['tmp'] = tmp
+                st['done'] = True
+            except Exception as e:
+                st['err'] = str(e)
+        _thp.Thread(target=worker, daemon=True).start()
+
+        def _fail(msg):
+            self._upd_prog_active = False
+            title.configure(text="❌  Не вдалось оновити")
+            sub.configure(text=str(msg)[:120], text_color=C['red'])
+            bar.set(0)
+            btn(win, "Закрити", lambda: (win.grab_release(), win.destroy()), C['card2'], 120, height=32).pack(pady=8)
+
+        def _install():
+            try:
+                title.configure(text="⚙️  Встановлення…"); sub.configure(text="Копіюю файли програми")
+                bar.set(0.85); win.update_idletasks()
+            except Exception: pass
+            def _step2():
+                try:
+                    title.configure(text="🔄  Перезапуск програми…"); sub.configure(text="Увійду автоматично і поверну вікно, як було")
+                    bar.set(1.0); win.update_idletasks()
+                except Exception: pass
+                try:
+                    usr = getattr(self, 'user', {}) or {}
+                    _save_app_settings({'post_update_login': {
+                        'u': usr.get('username', ''), 'p': usr.get('password', ''),
+                        'tab': getattr(self, 'active', 'dashboard') or 'dashboard', 'ts': _tmp_t.time()}})
+                except Exception: pass
+                try: _ls_release()          # звільнити сесію, щоб новий запуск зміг увійти під тим же логіном
+                except Exception: pass
+                try: self._run_update(st['tmp'], silent=True)
+                except Exception as e: _fail(e)
+            win.after(900, _step2)
+
+        def _poll():
+            try:
+                if not win.winfo_exists(): return
+            except Exception: return
+            if st['err']: _fail(st['err']); return
+            st['disp'] += (st['target'] - st['disp']) * 0.25
+            bar.set(min(st['disp'], 1.0))
+            if st['stage'] == 'download':
+                title.configure(text="⬇️  Завантаження оновлення…")
+                sub.configure(text=f"{int(st['disp'] / 0.6 * 100)}%")
+            else:
+                title.configure(text="🔍  Перевірка файлу…"); sub.configure(text="")
+            if st['done'] and st['disp'] >= 0.68:
+                _install(); return
+            win.after(60, _poll)
+        _poll()
+
+    def _auto_update_ok(self, raw, remote_ver, cur_ver, remote_size):
+        """Чи можна ставити оновлення автоматично (без кліку)."""
+        import re as _rea
+        st = _load_app_settings() or {}
+        if not st.get('auto_update', True):
+            return False
+        if st.get('auto_update_last_size') == remote_size:
+            return False        # цей файл уже ставили — не зациклюватись, якщо він не замінює поточний
+        def _vt(v):
+            return tuple(int(x) for x in _rea.findall(r'\d+', v or ''))[:4]
+        if not remote_ver or not cur_ver or not _vt(remote_ver) or _vt(remote_ver) <= _vt(cur_ver):
+            return False        # лише нова версія (APP_VERSION), ніколи не «відкат»
+        if len(raw) < 100000:
+            return False
+        try:
+            compile(raw, 'main_window.py', 'exec')
+        except Exception:
+            return False
+        return True
+
+    def _auto_update_countdown(self, raw, info, remote_size):
+        """Банер із зворотним відліком; по закінченню оновлення ставиться само й програма перезапускається."""
+        import time as _tau, tempfile as _tfa, os as _osa
+        if getattr(self, '_auto_upd_active', False):
+            return
+        self._auto_upd_active = True
+        left = [30 if (_time_mod.monotonic() - _APP_T0) < 180 else 120]
+        bn = ctk.CTkFrame(self, fg_color="#1a3a1a", height=42)
+        bn.place(relx=0.5, y=2, anchor="n", relwidth=0.8)
+        txt = tk.Label(bn, text="", font=("Segoe UI", 11), fg="#aaffaa", bg="#1a3a1a")
+        txt.pack(side="left", padx=10, pady=8)
+        def _close():
+            self._auto_upd_active = False
+            try: bn.destroy()
+            except Exception: pass
+        def _go():
+            try:
+                _save_app_settings({'auto_update_last_size': remote_size})
+                _close()
+                self._update_with_progress(raw, None)
+            except Exception as e:
+                log_error("auto_update _go", e); _close()
+        def _later():
+            _save_app_settings({'upd_snoozed_until': _tau.time() + 3600})
+            _close()
+        ctk.CTkButton(bn, text="Встановити зараз", command=_go, fg_color="#27ae60", hover_color="#1e8449",
+                      font=("Segoe UI", 11, "bold"), height=28, width=150).pack(side="left", padx=4)
+        ctk.CTkButton(bn, text="Відкласти на 1 год", command=_later, fg_color="#444", hover_color="#555",
+                      font=("Segoe UI", 10), height=28, width=140).pack(side="left", padx=2)
+        def _tick():
+            try:
+                if not bn.winfo_exists(): self._auto_upd_active = False; return
+            except Exception:
+                return
+            if left[0] <= 0:
+                _go(); return
+            txt.configure(text=f"  🆕 Нова версія ({info}). Автоматичне оновлення і перезапуск через {left[0]} с  ")
+            left[0] -= 1
+            self.after(1000, _tick)
+        _tick()
 
     def _check_mega_update_periodic(self):
         """Раз на годину (поки вікно програми відкрите) повторює перевірку
@@ -11855,8 +12757,13 @@ class HotelApp(ctk.CTk):
                     MEGA = f"https://drive.google.com/uc?export=download&id={m_gd.group(1)}"
                 elif 'dropbox.com' in MEGA:
                     MEGA = _reu2.sub(r'[?&]dl=0', '', MEGA).rstrip('?') + ('&' if '?' in MEGA else '?') + 'dl=1'
+                elif 'github.com' in MEGA and '/blob/' in MEGA:
+                    MEGA = MEGA.replace('github.com', 'raw.githubusercontent.com').replace('/blob/', '/')
+                if 'raw.githubusercontent.com' in MEGA:
+                    import time as _tcb2
+                    MEGA += ('&' if '?' in MEGA else '?') + f"_cb={int(_tcb2.time())}"   # обхід кешу CDN
                 req = _ur2.Request(MEGA, headers={"User-Agent": "Mozilla/5.0"})
-                with _ur2.urlopen(req, timeout=10) as resp:
+                with _ur2.urlopen(req, timeout=60) as resp:
                     raw = resp.read()
                 # Якщо отримали py-файл — порівнюємо розміри
                 if b'def ' in raw[:2000] or b'import ' in raw[:2000]:
@@ -11875,6 +12782,7 @@ class HotelApp(ctk.CTk):
                 # Порівнюємо: спочатку по версії (якщо є), потім по розміру
                 has_update = False
                 update_info = ""
+                remote_ver = None; cur_ver = None
                 try:
                     import re as _rver
                     # Шукаємо версію в завантаженому файлі
@@ -11911,6 +12819,16 @@ class HotelApp(ctk.CTk):
                         if float(_sn or 0) > _t2.time():
                             has_update = False  # ще в режимі snooze
                     except Exception: pass
+                # ── Автоматичне оновлення: лише коли версія на сервері ВИЩА за поточну ──
+                if has_update and sm_size:
+                    try:
+                        if self._auto_update_ok(raw, remote_ver, cur_ver, remote_size):
+                            self.after(0, lambda i=update_info, r=raw, n=remote_size:
+                                       self._auto_update_countdown(r, i, n))
+                            return
+                    except Exception as _eau:
+                        try: log_error("auto_update", _eau)
+                        except Exception: pass
                 if has_update:
                     def _show_banner(info=update_info, dl_url=MEGA, dl_raw=raw if sm_size else None):
                         try:
@@ -11924,49 +12842,9 @@ class HotelApp(ctk.CTk):
                                 font=("Segoe UI", 11), fg="#aaffaa", bg="#1a3a1a").pack(side="left", padx=10, pady=8)
 
                             def _do_install_now():
-                                """Встановити зараз — без переходу в налаштування."""
-                                import threading as _thi, os as _osi, tempfile as _tmpi
                                 try: self._upd_banner.place_forget()
                                 except Exception: pass
-
-                                # Якщо файл вже є в пам'яті (завантажили раніше)
-                                if dl_raw and len(dl_raw) > 10000:
-                                    _tmp = _os_mu.path.join(_tmpi.gettempdir(), 'main_window_update.py')
-                                    with open(_tmp, 'wb') as _tf: _tf.write(dl_raw)
-                                    self._run_update(_tmp)
-                                    return
-
-                                # Інакше — завантажуємо і встановлюємо
-                                _prog = ctk.CTkToplevel(self)
-                                _prog.title("Оновлення")
-                                _prog.geometry("380x110")
-                                _prog.configure(fg_color=C['bg'])
-                                _prog.grab_set()
-                                _lbl_p = lbl(_prog, "⬇️ Завантаження оновлення...", 12)
-                                _lbl_p.pack(pady=(20,8))
-                                _bar = ctk.CTkProgressBar(_prog, width=320)
-                                _bar.pack(pady=4); _bar.set(0); _bar.start()
-
-                                def _dl_bg():
-                                    try:
-                                        import urllib.request as _ur_i
-                                        opener = _ur_i.build_opener(_ur_i.HTTPCookieProcessor())
-                                        req_i = _ur_i.Request(dl_url, headers={"User-Agent":"Mozilla/5.0"})
-                                        with opener.open(req_i, timeout=30) as _r:
-                                            _data = _r.read()
-                                        _tmp = _os_mu.path.join(_tmpi.gettempdir(), 'main_window_update.py')
-                                        with open(_tmp, 'wb') as _tf: _tf.write(_data)
-                                        def _done():
-                                            try: _prog.destroy()
-                                            except Exception: pass
-                                            self._run_update(_tmp)
-                                        self.after(0, _done)
-                                    except Exception as _de:
-                                        def _err():
-                                            try: _bar.stop(); _lbl_p.configure(text=f"❌ Помилка: {_de}")
-                                            except Exception: pass
-                                        self.after(0, _err)
-                                _thi.Thread(target=_dl_bg, daemon=True).start()
+                                self._update_with_progress(dl_raw, dl_url)
 
                             ctk.CTkButton(self._upd_banner, text="⬇️ Встановити зараз",
                                 command=_do_install_now,
@@ -12075,7 +12953,7 @@ class HotelApp(ctk.CTk):
                 self._test_banner_lbl.configure(
                     text=f"🧪 ТЕСТОВИЙ РЕЖИМ\nз {since}",
                     text_color='#ffcc44')
-                self._test_banner.pack(fill='x', padx=0, pady=0)
+                self._test_banner.pack(fill='x', padx=0, pady=0, before=self._topbar)
             else:
                 self._test_banner.pack_forget()
         except Exception:
@@ -12191,6 +13069,12 @@ class HotelApp(ctk.CTk):
             self._main_geom_path = _omw.path.join(_omw.path.expanduser('~'), 'hotel_main_geom.json')
 
     def _on_close(self):
+        try:
+            if not messagebox.askokcancel("Закриття програми", "Хочете закрити програму?",
+                                          icon='question', parent=self):
+                return
+        except Exception:
+            pass
         self._db_check_running = False
         try:
             import json as _jcl, os as _ocl
@@ -12396,13 +13280,16 @@ class HotelApp(ctk.CTk):
         bind_mousewheel(self)
 
         sb = ctk.CTkFrame(self, width=210, fg_color=C['card'], corner_radius=0)
-        sb.pack(side='left', fill='y'); sb.pack_propagate(False)
+        sb.pack_propagate(False)   # ліву колонку не показуємо: меню тепер горизонтальне
 
         # Права частина вікна: тонка верхня панель (БД · Синхронізація · Вийти) + вміст сторінок
         right_wrap = tk.Frame(self, bg=C['bg'])
         right_wrap.pack(side='left', fill='both', expand=True)
         self._topbar = tk.Frame(right_wrap, bg=C['bg'])
         self._topbar.pack(side='top', fill='x')
+        if _THEME_KEY != 'default':
+            try: self._build_theme_strip(right_wrap)
+            except Exception as _ets: log_error("theme strip", _ets)
 
         # Верхня частина (логотип + юзер + кнопка виходу) — фіксована
         sb_top = tk.Frame(sb, bg=C['card'])
@@ -12410,12 +13297,12 @@ class HotelApp(ctk.CTk):
         # Компактна шапка: маленька 3D-іконка готелю ЗЛІВА, назва — СПРАВА (у два рядки:
         # «Готель» / «Королівська Бочка»). Так меню нижче піднімається вгору.
         _hrow = tk.Frame(sb_top, bg=C['card'])
-        _hrow.pack(fill='x', padx=12, pady=(10, 2))
+        _hrow.pack(fill='x', padx=12, pady=(6, 0))
         try:
             import base64 as _b64_ic, io as _io_ic
             from PIL import Image as _PILImg_ic
             _ic_img = _PILImg_ic.open(_io_ic.BytesIO(_b64_ic.b64decode(_HOTEL_ICON_3D_B64))).convert('RGBA')
-            self._sb_icon_img = ctk.CTkImage(light_image=_ic_img, dark_image=_ic_img, size=(40, 40))
+            self._sb_icon_img = ctk.CTkImage(light_image=_ic_img, dark_image=_ic_img, size=(32, 32))
             ctk.CTkLabel(_hrow, text="", image=self._sb_icon_img).pack(side='left')
         except Exception:
             ctk.CTkLabel(_hrow, text="🏨", font=('Segoe UI', 26)).pack(side='left')
@@ -12427,12 +13314,13 @@ class HotelApp(ctk.CTk):
         self._sb_hotel_lbl.pack(side='left', expand=True, fill='x', padx=(4, 0))
 
         # 🕒 Годинник із секундами під назвою готелю
-        self._sb_clock = ctk.CTkLabel(sb_top, text="", font=('Segoe UI', 20, 'bold'),
+        _clk_row = tk.Frame(sb_top, bg=C['card']); _clk_row.pack(pady=(0, 0))
+        self._sb_clock = ctk.CTkLabel(_clk_row, text="", font=('Segoe UI', 17, 'bold'),
                                       text_color=C['text'])
-        self._sb_clock.pack(pady=(2,0))
-        self._sb_date = ctk.CTkLabel(sb_top, text="", font=('Segoe UI', 10),
+        self._sb_clock.pack(side='left')
+        self._sb_date = ctk.CTkLabel(_clk_row, text="", font=('Segoe UI', 10),
                                      text_color=C['text2'])
-        self._sb_date.pack(pady=(0,0))
+        self._sb_date.pack(side='left', padx=(8, 0), pady=(3, 0))
         def _sb_clock_tick():
             try:
                 if not self.winfo_exists() or not self._sb_clock.winfo_exists():
@@ -12447,7 +13335,7 @@ class HotelApp(ctk.CTk):
                 pass
         _sb_clock_tick()
 
-        lbl(sb_top,f"👤 {self.user['full_name']}",11,color=C['text2']).pack(pady=(3,3))
+        lbl(sb_top,f"👤 {self.user['full_name']}",10,color=C['text2']).pack(pady=(0,3))
 
         # ── Статус БД — бейдж-хмарка ─────────────────────
         self._db_badge = ctk.CTkFrame(self._topbar, fg_color=C['card2'], corner_radius=12)
@@ -12480,7 +13368,7 @@ class HotelApp(ctk.CTk):
                     def _show():
                         try:
                             self._test_banner_lbl.configure(text=f'🧪 ТЕСТОВИЙ РЕЖИМ\nз {_since}')
-                            self._test_banner.pack(fill='x', padx=0, pady=0)
+                            self._test_banner.pack(fill='x', padx=0, pady=0, before=self._topbar)
                         except Exception: pass
                     self.after(0, _show)
             except Exception: pass
@@ -12504,9 +13392,8 @@ class HotelApp(ctk.CTk):
         self._sync_count_lbl.pack(side='left', padx=(4, 0))
 
         # Верхня панель справа: [БД] [Синхронізовано] [Вийти] (pack справа наліво)
-        self._logout_btn.pack(side='right', padx=(4, 14), pady=7)
-        self._sync_badge.pack(side='right', padx=4, pady=7)
-        self._db_badge.pack(side='right', padx=4, pady=7)
+        # «Пароль» і «Блокування» перенесено в Налаштування (стартова сторінка)
+        self.after(15000, self._lock_watch)
 
         # ── Підтримка (завжди) та «Закрити зміну ▾» (X/Z-звіти; лише на Дашборді) ──
         try: _install_clipboard_fix(self)
@@ -12518,10 +13405,33 @@ class HotelApp(ctk.CTk):
             self._support_btn.configure(text="🎧 Підтримка")
         try: self._support_btn_w0 = self._support_btn.cget('width')
         except Exception: self._support_btn_w0 = 150
-        self._support_btn.pack(side='right', padx=(4, 2), pady=7, after=self._db_badge)
+        self._support_btn.pack(side='right', padx=(4, 14), pady=7)
         self._zx_wrap = tk.Frame(self._topbar, bg=C['bg'])
-        self._close_shift_btn = btn_fit(self._zx_wrap, "🔴 Закрити зміну ▾", self._close_shift_menu, C['red'])
+        self._close_shift_btn = btn_fit(self._zx_wrap, "☀ Закрити зміну ▾", self._close_shift_menu, C['red'])
         self._close_shift_btn.pack(side='right', padx=(4, 0))
+        # ☀ Анімоване сонечко: промені «обертаються», а фон кнопки м'яко
+        # пульсує між червоним і помаранчевим (живий індикатор відкритої зміни).
+        import math
+        def _hex2rgb(h):
+            h = h.lstrip('#'); return tuple(int(h[i:i+2], 16) for i in (0, 2, 4))
+        try:
+            _c_a, _c_b = _hex2rgb(C['red']), (255, 138, 0)
+        except Exception:
+            _c_a, _c_b = (231, 76, 60), (255, 138, 0)
+        _sun = ['☀', '✹', '✸', '✺']
+        _st = {'i': 0}
+        def _sun_tick():
+            try:
+                b = self._close_shift_btn
+                if b.winfo_exists() and b.winfo_ismapped():
+                    i = _st['i'] = _st['i'] + 1
+                    t = (1 - math.cos(i * 2 * math.pi / 16)) / 2      # 0..1..0, період 16 кадрів
+                    col = '#%02x%02x%02x' % tuple(int(a + (c - a) * t) for a, c in zip(_c_a, _c_b))
+                    b.configure(text=f"{_sun[i % 4]} Закрити зміну ▾", fg_color=col)
+                self.after(220, _sun_tick)
+            except Exception:
+                pass
+        self.after(1000, _sun_tick)
         self._zx_visible = False
         # Лівий край верхньої панелі: сюди Дашборд кладе заголовок/дату/зміну
         self._dash_hdr_wrap = tk.Frame(self._topbar, bg=C['bg'])
@@ -12532,32 +13442,60 @@ class HotelApp(ctk.CTk):
         self.after(8000, self._check_mega_update_bg)  # перша перевірка оновлень одразу при старті
         self.after(3600_000, self._check_mega_update_periodic)  # і далі раз на годину, поки програма відкрита
 
-        # Кнопки навігації — звичайний фрейм (швидший рендер)
-        sb_nav = ctk.CTkScrollableFrame(sb, fg_color=C['card'],
-                                        scrollbar_button_color=C['card2'],
-                                        scrollbar_button_hover_color=C['border'])
-        sb_nav.pack(fill='both', expand=True, side='top')
-
+        # Меню — горизонтальний рядок під верхньою панеллю (flow-розкладка: якщо
+        # пункти не вміщаються в ширину, переносяться на наступний рядок)
+        self._hnav = tk.Frame(right_wrap, bg=C['card'])
+        self._hnav.pack(side='top', fill='x', padx=0, pady=(0, 4), after=self._topbar)
+        self._hnav.pack_propagate(False)
+        self._hnav.configure(height=40)
+        self._sb_nav = self._hnav
+        # «☀ Закрити зміну ▾» — у рядку меню, після «Налаштування» (видима, коли зміна відкрита)
+        self._hnav_close_visible = False
+        self._hnav_close_btn = btn_fit(self._hnav, "☀ Закрити зміну ▾", self._close_shift_menu, C['red'])
+        self._close_shift_btn = self._hnav_close_btn      # позиція меню й анімація сонечка
+        self._build_statusbar(right_wrap)
+        # Годинник + користувач — праворуч у рядку меню (замість лівої колонки)
+        self._hnav_info = tk.Frame(self._hnav, bg=C['card'])
+        self._hnav_info.place(relx=1.0, x=-8, y=2, anchor='ne')
+        # Годинник — у верхній панелі, праворуч від заголовка/версії (видно на всіх сторінках)
+        self._clock_wrap = tk.Frame(self._topbar, bg=C['bg'])
+        self._clock_wrap.pack(side='left', padx=(18, 0), pady=3)
+        self._sb_clock = ctk.CTkLabel(self._clock_wrap, text="", font=('Segoe UI', 26, 'bold'),
+                                      text_color=C['text'])
+        self._sb_clock.pack(side='left')
+        self._sb_date = ctk.CTkLabel(self._clock_wrap, text="", font=('Segoe UI', 12),
+                                     text_color=C['text2'])
+        self._sb_date.pack(side='left', padx=(8, 0), pady=(8, 0))
+        tk.Label(self._hnav_info, text=f"👤 {self.user['full_name']}", font=('Segoe UI', 9),
+                 bg=C['card'], fg=C['text2']).pack(anchor='e')
+        # Банер тестового режиму — над рядком меню
+        self._test_banner = ctk.CTkFrame(right_wrap, fg_color='#7c3a00', corner_radius=0)
+        self._test_banner_lbl = ctk.CTkLabel(self._test_banner, text="🧪 ТЕСТОВИЙ РЕЖИМ",
+            font=('Segoe UI', 11, 'bold'), text_color='#ffcc44', justify='center')
+        self._test_banner_lbl.pack(pady=3, padx=6)
         self.nav = {}; self.active = None
-        self._sb_nav = sb_nav
         self._populate_nav()
-
-        # Сайдбар — скрол через canvas (єдиний обробник, без дублів)
-        def _nav_scroll(e):
-            try:
-                sb_nav._parent_canvas.yview_scroll(-1 if e.delta > 0 else 1, 'units')
-            except Exception: pass
-            return 'break'
-        try:
-            sb_nav._parent_canvas.bind('<MouseWheel>', _nav_scroll)
-            sb_nav._mw_bound = True
-        except Exception: pass
+        self._hnav.bind('<Configure>', lambda e: self._hnav.after(40, self._wrap_hnav))
+        self._hnav.bind('<<NavRewrap>>', lambda e: self._hnav.after(40, self._wrap_hnav))
+        self.after(100, self._wrap_hnav)
+        self.after(500, self._wrap_hnav)
 
         self.content = tk.Frame(right_wrap, bg=C['bg'])
         self.content.pack(side='top', fill='both', expand=True)
         self._frame_cache = {}   # key → frame instance
         # Відкласти показ дашборду — вікно намалюється миттєво, вміст підвантажується
         self.after(10, lambda: self._show('dashboard'))
+        def _restore_tab_after_update():
+            try:
+                import time as _trt
+                st = _load_app_settings() or {}
+                tb = st.get('post_update_tab')
+                if tb:
+                    _save_app_settings({'post_update_tab': None})
+                    if _trt.time() - float(st.get('post_update_tab_ts') or 0) < 300 and tb in self.nav and tb != 'dashboard':
+                        self._show(tb)
+            except Exception: pass
+        self.after(700, _restore_tab_after_update)
         self.after(4000, self._start_chat_poller)
 
     # ── Чат: фонове опитування, лічильник у меню, спливаюча «листівка» ──
@@ -12574,8 +13512,10 @@ class HotelApp(ctk.CTk):
             import time as _t
             while getattr(self, '_chat_poller_started', False):
                 self._chat_poll_blocking()
-                try: self._support_poll_blocking()
-                except Exception as _es: log_error("support poll", _es)
+                _cyc = getattr(self, '_poll_cycle', 0) + 1; self._poll_cycle = _cyc
+                if _cyc % 2 == 0:                      # запити підтримки — раз на ~8 с (менше навантаження на БД)
+                    try: self._support_poll_blocking()
+                    except Exception as _es: log_error("support poll", _es)
                 _t.sleep(4)
         threading.Thread(target=_loop, daemon=True, name='chat-poller').start()
         log_info("Чат: фоновий опитувач запущено")
@@ -12645,12 +13585,14 @@ class HotelApp(ctk.CTk):
         # значок на кнопці «Підтримка»
         try:
             b = self._support_btn
-            if n:
-                b.configure(text=f"Підтримка ({n})", fg_color=C['red'], hover_color=C['red'], width=170)
-            else:
-                b.configure(text="Підтримка", fg_color=C['card2'], hover_color=C['border'])
-                try: b.configure(width=self._support_btn_w0)
-                except Exception: pass
+            if getattr(self, '_support_badge_n', None) != n:     # міняємо кнопку лише коли число справді змінилось (без перемальовування кожен опит)
+                self._support_badge_n = n
+                if n:
+                    b.configure(text=f"Підтримка ({n})", fg_color=C['red'], hover_color=C['red'], width=170)
+                else:
+                    b.configure(text="Підтримка", fg_color=C['card2'], hover_color=C['border'])
+                    try: b.configure(width=self._support_btn_w0)
+                    except Exception: pass
         except Exception: pass
         # нові запити → заметне вікно + звук
         seen = getattr(self, '_support_seen', None)
@@ -12814,6 +13756,10 @@ class HotelApp(ctk.CTk):
             shown = 0 if on_chat else total
             if 'chat' in self.nav:
                 self.nav['chat'].set_label(f"Чат ({shown})" if shown else "Чат")
+            try:
+                self._sbar_msgs.configure(text=f"✉ Повідомлень: {total}",
+                                          fg=(C['yellow'] if total else C['text2']))
+            except Exception: pass
         except Exception as e:
             log_error("chat badge", e)
         # 2) листівка в правому нижньому куті
@@ -12905,7 +13851,7 @@ class HotelApp(ctk.CTk):
                     import base64 as _b64_n, io as _io_n
                     from PIL import Image as _PI_n, ImageTk as _PT_n
                     _pil = _PI_n.open(_io_n.BytesIO(_b64_n.b64decode(_NAV_ICONS_3D_B64[key]))).convert('RGBA')
-                    _pil = _pil.resize((30, 30), _PI_n.LANCZOS)
+                    _pil = _pil.resize((20, 20), _PI_n.LANCZOS)
                     _img = _PT_n.PhotoImage(_pil)
                     self._nav_img_cache[key] = _img
                 except Exception:
@@ -12913,9 +13859,52 @@ class HotelApp(ctk.CTk):
             b = NavButton(
                 self._sb_nav, icon, name, _color,
                 command=lambda k=key: self._show(k),
-                bg_color=C['card'], hover_color=C['card2'], icon_img=_img)
-            b.pack(fill='x', padx=10, pady=2)
+                bg_color=C['card'], hover_color=C['card2'], icon_img=_img, horizontal=True)
             self.nav[key] = b
+        try: self._wrap_hnav()
+        except Exception: pass
+
+    def _wrap_hnav(self):
+        """Розкладає кнопки меню рядками зліва направо; при нестачі ширини — новий рядок."""
+        try:
+            h = self._hnav
+            if not h.winfo_exists(): return
+            h.update_idletasks()
+            avail = h.winfo_width()
+            if avail < 200: return
+            try: avail -= self._hnav_info.winfo_reqwidth() + 12
+            except Exception: pass
+            GAP = 3; PAD = 6; ROW_GAP = 2
+            x = PAD; y = 3; r = 0; row_h = 0
+            _items = list(self.nav.values())
+            _close_vis = bool(getattr(self, '_hnav_close_visible', False))
+            if _close_vis:
+                _items.append(self._hnav_close_btn)
+            _layout = []
+            for b in _items:
+                w = b.winfo_reqwidth(); bh = b.winfo_reqheight()
+                if x > PAD and x + w > avail - PAD:
+                    y += row_h + ROW_GAP; x = PAD; row_h = 0
+                _layout.append((b, x, y))
+                x += w + GAP
+                row_h = max(row_h, bh)
+            total = y + row_h + 3
+            try: total = max(total, self._hnav_info.winfo_reqheight() + 6)
+            except Exception: pass
+            _sig = (tuple((id(b), bx, by) for b, bx, by in _layout), avail, total, _close_vis)
+            if _sig == getattr(self, '_hnav_sig', None):
+                return          # розкладка не змінилась — віджети не чіпаємо (без миготіння)
+            self._hnav_sig = _sig
+            if not _close_vis:
+                try: self._hnav_close_btn.place_forget()
+                except Exception: pass
+            for b, bx, by in _layout:
+                b.place(x=bx, y=by)
+            if int(h.cget('height')) != total:
+                h.configure(height=total)
+        except Exception as _e:
+            try: log_error("_wrap_hnav", _e)
+            except Exception: pass
 
     def _rebuild_sidebar(self):
         """Викликається з Налаштування → Ліва панель після збереження змін.
@@ -12940,31 +13929,42 @@ class HotelApp(ctk.CTk):
                     text=_HOTEL_INFO.get('name','Готель\nКоролівська Бочка').replace(' ','\n',1))
         except Exception: pass
 
-    def _open_x_or_z(self, report_type):
-        """Переходить до Звітів і вибирає X-звіт або Z-звіт."""
+    def _open_x_or_z(self, report_type, auto_close=False):
+        """Переходить до Звітів і вибирає X/Z-звіт. З auto_close=True після побудови Z-звіту
+        одразу запускає закриття зміни (з тим самим підтвердженням, що й кнопка «Закрити зміну»)."""
         try:
             self._show('reports')
-            def _set_type():
+            def _set_type(attempt=0):
                 try:
                     rf = self._frame_cache.get('reports')
-                    if rf and hasattr(rf, 'rep_type'):
-                        rf.rep_type.set(report_type)
-                        if hasattr(rf, '_show_report'):
-                            rf._show_report()
-                except Exception: pass
-            self.after(500, _set_type)
-        except Exception: pass
+                    if not (rf and hasattr(rf, 'rep_type')):
+                        if attempt < 10: self.after(300, lambda: _set_type(attempt + 1))
+                        return
+                    rf.rep_type.set(report_type)
+                    rf._show()                       # (раніше викликався неіснуючий _show_report — звіт не оновлювався)
+                    if auto_close:
+                        def _click_close(n=0):
+                            try:
+                                btns = [w for w in rf._close_slot.winfo_children() if hasattr(w, 'invoke')]
+                                if btns:
+                                    btns[0].invoke(); return
+                            except Exception as _ec: log_error("auto close click", _ec)
+                            if n < 15: self.after(300, lambda: _click_close(n + 1))
+                        self.after(500, _click_close)
+                except Exception as _e: log_error("_open_x_or_z", _e)
+            self.after(400, _set_type)
+        except Exception as _e0: log_error("_open_x_or_z outer", _e0)
 
     def _close_shift_menu(self):
         """Кнопка «Закрити зміну ▾»: X-звіт, Z-звіт і закриття зміни (у Звітах)."""
         m = tk.Menu(self, tearoff=0, bg=C['card2'], fg=C['text'], activebackground=C['accent'],
                     activeforeground='white', font=('Segoe UI', 11), bd=0)
+        m.add_command(label="🔴  Закрити зміну",
+                      command=lambda: self._open_x_or_z('Z-звіт', auto_close=True))
+        m.add_separator()
         m.add_command(label="📋  X-звіт (проміжний, зміна не закривається)",
                       command=lambda: self._open_x_or_z('X-звіт'))
-        m.add_command(label="🧾  Z-звіт",
-                      command=lambda: self._open_x_or_z('Z-звіт'))
-        m.add_separator()
-        m.add_command(label="🔴  Закрити зміну (відкрити Z-звіт)",
+        m.add_command(label="🧾  Z-звіт (перегляд)",
                       command=lambda: self._open_x_or_z('Z-звіт'))
         try:
             b = self._close_shift_btn
@@ -13314,8 +14314,7 @@ class HotelApp(ctk.CTk):
         try:
             want = (key == 'dashboard')
             if want and not self._zx_visible:
-                self._zx_wrap.pack(side='right', padx=(4, 6), pady=7, after=self._support_btn)
-                self._dash_hdr_wrap.pack(side='left', padx=(14, 0), pady=7)
+                self._dash_hdr_wrap.pack(side='left', padx=(14, 0), pady=7, **({'before': self._clock_wrap} if getattr(self, '_clock_wrap', None) else {}))
                 self._zx_visible = True
             elif not want and self._zx_visible:
                 self._zx_wrap.pack_forget()
@@ -13323,11 +14322,246 @@ class HotelApp(ctk.CTk):
                 self._zx_visible = False
         except Exception: pass
 
+    def _build_statusbar(self, right_wrap):
+        """Нижній рядок стану: статус · повідомлення · сервер БД · час роботи · час сервера."""
+        import time as _t, datetime as _d, threading as _th
+        self._app_started = _t.time()
+        self._srv_delta = _d.timedelta(0)
+        bar = tk.Frame(self, bg=C['card'], height=30)
+        bar.pack(side='bottom', fill='x', before=right_wrap)
+        bar.pack_propagate(False)
+        def _cell(width=None, anchor='w', fg=None):
+            l = tk.Label(bar, text="", font=('Segoe UI', 9), bg=C['card'], fg=fg or C['text2'],
+                         anchor=anchor, padx=8, bd=1, relief='flat')
+            if width: l.configure(width=width)
+            return l
+        def _sep():
+            tk.Frame(bar, bg=C['border'] if 'border' in C else C['card2'], width=1).pack(side='left', fill='y', pady=3)
+        self._sbar_status = _cell(); self._sbar_status.configure(text="Готово")
+        self._sbar_status.pack(side='left', fill='y')
+        _sep()
+        # Бейджі «БД» і «Синхронізовано» — тепер унизу (ті самі змінні, що оновлюють _check_db_status / _update_sync_badge)
+        self._db_badge = ctk.CTkFrame(bar, fg_color=C['card2'], corner_radius=10)
+        _dbi = tk.Frame(self._db_badge, bg=C['card2']); _dbi.pack(padx=6, pady=0)
+        self._db_dot = ctk.CTkLabel(_dbi, text="⬤", font=('Segoe UI', 10), text_color=C['gray'], width=14)
+        self._db_dot.pack(side='left')
+        self._db_lbl = ctk.CTkLabel(_dbi, text=" 🗄 БД: перевірка...", font=('Segoe UI', 10), text_color=C['text2'])
+        self._db_lbl.pack(side='left')
+        self._db_ping_lbl = ctk.CTkLabel(_dbi, text="", font=('Segoe UI', 9, 'bold'), text_color=C['text2'])
+        self._db_ping_lbl.pack(side='left', padx=(4, 0))
+        self._db_badge.pack(side='left', padx=6, pady=2)
+        self._sync_badge = ctk.CTkFrame(bar, fg_color=C['card2'], corner_radius=10)
+        _syi = tk.Frame(self._sync_badge, bg=C['card2']); _syi.pack(padx=6, pady=0)
+        self._sync_dot = ctk.CTkLabel(_syi, text="⬤", font=('Segoe UI', 10), text_color=C['green'], width=14)
+        self._sync_dot.pack(side='left')
+        self._sync_lbl = ctk.CTkLabel(_syi, text=" ☁ Синхронізовано", font=('Segoe UI', 10), text_color=C['text2'])
+        self._sync_lbl.pack(side='left')
+        self._sync_badge.pack(side='left', padx=2, pady=2)
+        _sep()
+        self._sbar_db = _cell(); self._sbar_db.pack(side='left', fill='y')
+        _sep()
+        self._sbar_msgs = _cell(); self._sbar_msgs.configure(text="✉ Повідомлень: 0")
+        self._sbar_msgs.pack(side='left', fill='y')
+        # праворуч: час сервера · час роботи
+        self._sbar_srvtime = _cell(); self._sbar_srvtime.pack(side='right', fill='y')
+        _sep_r = tk.Frame(bar, bg=C['card2'], width=1); _sep_r.pack(side='right', fill='y', pady=3)
+        self._sbar_uptime = _cell(); self._sbar_uptime.pack(side='right', fill='y')
+        tk.Frame(bar, bg=C['card2'], width=1).pack(side='right', fill='y', pady=3)
+        try:
+            cfg = _read_db_json_robust(None) or {}
+            _srv = str(cfg.get('dbname') or 'hotel')   # лише назва, без адреси
+        except Exception:
+            _srv = "hotel"
+        self._sbar_db.configure(text=f"Сервер: {_srv}")
+
+        def _fetch_srv_time():
+            try:
+                from app.utils.db import query as _q
+                row = _q("SELECT NOW() AS t", fetch='one')
+                t = row['t'] if isinstance(row, dict) else row[0]
+                if getattr(t, 'tzinfo', None): t = t.astimezone().replace(tzinfo=None)
+                self._srv_delta = t - _d.datetime.now()
+            except Exception:
+                pass
+        def _tick():
+            try:
+                if not bar.winfo_exists(): return
+                up = int(_t.time() - self._app_started)
+                self._sbar_uptime.configure(text=f"⏱ Працює: {up//3600}:{up%3600//60:02d}:{up%60:02d}")
+                now = _d.datetime.now() + self._srv_delta
+                self._sbar_srvtime.configure(text=f"🖥 Сервер: {now.strftime('%d.%m.%Y %H:%M:%S')}")
+                if int(_t.time()) % 60 == 0:
+                    _th.Thread(target=_fetch_srv_time, daemon=True).start()
+                self.after(1000, _tick)
+            except Exception:
+                pass
+        _th.Thread(target=_fetch_srv_time, daemon=True).start()
+        _tick()
+
+    def _set_status(self, text):
+        """Текст у лівій частині нижнього рядка стану."""
+        try: self._sbar_status.configure(text=text or "Готово")
+        except Exception: pass
+
+    def _win_toggle_max(self):
+        """Розгорнути / повернути розмір вікна."""
+        try:
+            try:
+                zoomed = (self.state() == 'zoomed')
+            except Exception:
+                zoomed = bool(self.attributes('-zoomed'))
+            if zoomed:
+                try: self.state('normal')
+                except Exception: self.attributes('-zoomed', False)
+            else:
+                try: self.state('zoomed')
+                except Exception: self.attributes('-zoomed', True)
+        except Exception as _e:
+            try: log_error("_win_toggle_max", _e)
+            except Exception: pass
+
+    def _make_win_ctrls(self, parent, bg):
+        """Кнопки керування дочірнім вікном (справа): згорнути · розгорнути · закрити."""
+        f = tk.Frame(parent, bg=bg)
+        def _b(txt, cmd, hover):
+            l = tk.Label(f, text=txt, font=('Segoe UI', 9, 'bold'), width=4, bg=C['card2'],
+                         fg=C['text'], cursor='hand2', pady=0)
+            l.pack(side='left', padx=1)
+            l.bind('<Button-1>', lambda e: cmd())
+            l.bind('<Enter>', lambda e: l.configure(bg=hover))
+            l.bind('<Leave>', lambda e: l.configure(bg=C['card2']))
+            return l
+        _b("—", self._child_minimize, C['accent'])
+        self._child_max_btn = _b("▢", self._child_toggle_max, C['accent'])
+        _b("✕", self._child_close, '#c0392b')
+        return f
+
+    def _build_theme_strip(self, parent):
+        self._theme_deco = _theme_strip(parent, self._topbar)
+
+    def _nav_title(self, key):
+        for _ic, _nm, _k in _NAV_ITEMS:
+            if _k == key: return f"{_ic} {_nm}"
+        return key
+
+    def _child_close(self):
+        self._show('dashboard')
+
+    def _child_minimize(self):
+        """Згорнути вкладку: вона лишається живою (зі своїм станом) у мініатюрному
+        заголовку внизу зліва; на екрані — Дашборд."""
+        key = self.active
+        if not key or key == 'dashboard':
+            return
+        if not hasattr(self, '_minimized'): self._minimized = []
+        if key not in self._minimized: self._minimized.append(key)
+        self._show('dashboard')
+        self._refresh_minibar()
+
+    def _refresh_minibar(self):
+        """Перемальовує мініатюрні заголовки згорнутих вікон (внизу зліва)."""
+        try:
+            host = self._hnav.master
+            if not hasattr(self, '_minibar') or not self._minibar.winfo_exists():
+                self._minibar = tk.Frame(host, bg=C['bg'])
+            bar = self._minibar
+            for w in bar.winfo_children(): w.destroy()
+            mins = [k for k in getattr(self, '_minimized', []) if k in self.nav]
+            self._minimized = mins
+            if not mins or self.active != 'dashboard':
+                bar.place_forget(); return
+            for k in mins:
+                it = tk.Frame(bar, bg=C['card2'], highlightbackground=C['border'] if 'border' in C else C['accent'],
+                              highlightthickness=1)
+                it.pack(side='left', padx=(0, 6))
+                t = self._nav_title(k)
+                tk.Label(it, text=(t if len(t) <= 14 else t[:13] + '…'), font=('Segoe UI', 9),
+                         bg=C['card2'], fg=C['text']).pack(side='left', padx=(8, 6), pady=2)
+                def _mk(txt, cmd):
+                    l = tk.Label(it, text=txt, font=('Segoe UI', 9, 'bold'), width=3,
+                                 bg=C['card2'], fg=C['text'], cursor='hand2')
+                    l.pack(side='left', padx=1, pady=1)
+                    l.bind('<Button-1>', lambda e: cmd())
+                    l.bind('<Enter>', lambda e: l.configure(bg=C['accent']))
+                    l.bind('<Leave>', lambda e: l.configure(bg=C['card2']))
+                _mk("❐", lambda k=k: self._restore_min(k))
+                _mk("✕", lambda k=k: self._close_min(k))
+            bar.place(relx=0.0, rely=1.0, x=6, y=-6, anchor='sw')
+            bar.lift()
+        except Exception as _e:
+            try: log_error("_refresh_minibar", _e)
+            except Exception: pass
+
+    def _restore_min(self, key):
+        self._show(key)
+
+    def _close_min(self, key):
+        try: self._minimized.remove(key)
+        except Exception: pass
+        self._refresh_minibar()
+
+    def _child_toggle_max(self):
+        """▢ — перемикає вкладку між «на всю область» і «вікно з полями»."""
+        self._child_maxed = not getattr(self, '_child_maxed', True)
+        self._apply_child_geometry()
+
+    def _apply_child_geometry(self):
+        try:
+            if getattr(self, '_child_maxed', True):
+                self.content.pack_configure(padx=0, pady=0)
+                self._child_max_btn.configure(text="▢")
+            else:
+                self.content.pack_configure(padx=70, pady=14)
+                self._child_max_btn.configure(text="❐")
+        except Exception: pass
+
+    def _build_fsbar(self):
+        """Заголовок дочірнього вікна (як у MDI): назва зліва, ─ ▢ ✕ справа.
+        Головна панель (дашборд, годинник, меню) лишається завжди видимою."""
+        bar = tk.Frame(self._hnav.master, bg=C['card2'])
+        self._fs_title = tk.Label(bar, text="", font=('Segoe UI', 10, 'bold'),
+                                  bg=C['card2'], fg=C['text'])
+        self._fs_title.pack(side='left', padx=(12, 0), pady=0)
+        ctr = self._make_win_ctrls(bar, C['card2'])
+        ctr.pack(side='right', padx=(0, 6), pady=1)
+        self._fsbar = bar
+
+    def _apply_fullscreen_mode(self, key):
+        """Усі вкладки, крім Дашборду, відкриваються як дочірнє вікно всередині головного:
+        верхня панель і меню лишаються, над вмістом — заголовок вікна з ─ ▢ ✕ справа."""
+        try:
+            if key in getattr(self, '_minimized', []):
+                self._minimized.remove(key)      # відкрили згорнуте вікно — прибрати його мініатюру
+            self.after(20, self._refresh_minibar)
+            if key != 'dashboard':
+                if not hasattr(self, '_fsbar'):
+                    self._build_fsbar()
+                _name = key
+                for _ic, _nm, _k in _NAV_ITEMS:
+                    if _k == key: _name = f"{_ic}  {_nm}"; break
+                self._fs_title.configure(text=_name)
+                if not getattr(self, '_fs_active', False):
+                    self._hnav.pack_forget()   # вікно вкладки перекриває рядки меню
+                    self._fsbar.pack(side='top', fill='x', padx=0, pady=(0, 1), before=self.content)
+                    self._fs_active = True
+                self._apply_child_geometry()
+            elif getattr(self, '_fs_active', False):
+                self._fsbar.pack_forget()
+                self._hnav.pack(side='top', fill='x', padx=0, pady=(0, 4), after=self._topbar)
+                self.after(60, self._wrap_hnav)
+                self._fs_active = False
+                self._child_maxed = True
+                self._apply_child_geometry()
+        except Exception as _e:
+            try: log_error("_apply_fullscreen_mode", _e)
+            except Exception: pass
+
     def _show(self, key):
         # 0. Захист: якщо пункт меню вимкнений в налаштуваннях — на дашборд
         if key not in self.nav:
             key = 'dashboard'
         self._update_topbar_zx(key)
+        self._apply_fullscreen_mode(key)
         # 1. Оновити підсвітку кнопок навігації
         if self.active and self.active in self.nav:
             _c = _NAV_ICON_COLORS.get(self.active, C['text'])
@@ -13353,6 +14587,8 @@ class HotelApp(ctk.CTk):
             'reports': ReportsFrame,
             'visitors': VisitorsFrame,
             'guestdb': GuestDatabaseFrame,
+            'menuupd': MenuUpdateFrame,
+            'roomprices': RoomPricesFrame,
             'chat': ChatFrame,
             'invoices': InvoicesFrame,
             'settings': SettingsFrame,
@@ -13959,6 +15195,45 @@ class DashboardFrame(tk.Frame):
         except Exception as _e_sf:
             log_error("Dashboard._fit_stat_cards", _e_sf)
 
+    def _set_shift_buttons(self, has_shift):
+        try:
+            self._open_shift_btn.pack_forget(); self._close_shift_btn_d.pack_forget()
+            if not has_shift:
+                self._open_shift_btn.pack(side='left', padx=(14, 0))
+            _app = self.winfo_toplevel()
+            _app._hnav_close_visible = bool(has_shift)      # кнопка «Закрити зміну» — у рядку меню
+            _app._wrap_hnav()
+        except Exception: pass
+
+    def _open_shift_click(self):
+        """☀ Відкрити зміну: питає готівку й залоги й створює зміну."""
+        try: sid = get_current_shift_id()
+        except Exception: sid = None
+        if sid:
+            messagebox.showinfo("", "Зміна вже відкрита."); self._load_data_async(); return
+        prev = get_prev_shift_deposits()
+        res = _ask_opening_balances(self.user.get('full_name', ''), prev)
+        if res is None: return
+        cash, dep = res
+        try: self._open_shift_btn.configure(state='disabled', text="⏳ Відкриваю...")
+        except Exception: pass
+        def work():
+            err = None; nsid = None
+            try: nsid = open_shift_now(self.user, cash, dep)
+            except Exception as e: err = e
+            def done():
+                try:
+                    self._open_shift_btn.configure(state='normal', text="☀ Відкрити зміну")
+                    if err:
+                        messagebox.showerror("Помилка", f"Не вдалось відкрити зміну:\n{err}"); return
+                    try: _sync_mgr.on_shift_open(nsid)
+                    except Exception: pass
+                    self._load_data_async()
+                except Exception: pass
+            try: self.after(0, done)
+            except Exception: pass
+        _thr.Thread(target=work, daemon=True).start()
+
     def _build_skeleton(self):
         """Будує статичну частину UI одразу, без запитів до БД."""
         today = date.today()
@@ -13991,9 +15266,7 @@ class DashboardFrame(tk.Frame):
                 self.after(30_000, _tick_title)
             except Exception: pass
         self.after(30_000, _tick_title)
-        self._shift_lbl = lbl(self._hdr, f"👤 {self.user.get('full_name','')}", 10, color=C['text2'])
-        self._shift_lbl.pack(side='left', padx=(10, 6))
-        lbl(self._hdr, f"v{APP_VERSION}", 10, color=C['text2']).pack(side='left')
+        lbl(self._hdr, f"v{APP_VERSION}", 10, color=C['text2']).pack(side='left', padx=(10, 0))
         # Кнопки Z/X тепер у верхній панелі вікна (поруч із «БД: підключено»)
 
         # ── Банер "Готівка в касі / Залоги в касі" (як у Касі) ──
@@ -14109,7 +15382,15 @@ class DashboardFrame(tk.Frame):
         self._sched_stat_fit = _sched_fit
         _st_cols.bind('<Configure>', _sched_fit)
 
-        lbl(self, "🗺️  Статус номерів", 13, True).pack(anchor='w', padx=20, pady=(6,2))
+        _st_row = tk.Frame(self, bg=C['bg']); _st_row.pack(fill='x', padx=20, pady=(6,2))
+        lbl(_st_row, "🗺️  Статус номерів", 13, True).pack(side='left')
+        # Чия зміна і відколи триває — в одному рядку зі «Статус номерів»
+        self._shift_lbl = lbl(_st_row, f"👤 {self.user.get('full_name','')}", 11, color='#ffffff')
+        self._shift_lbl.pack(side='left', padx=(18, 0))
+        # Якщо при відкритті зміни вікно внесення коштів не спрацювало — можна внести тут
+        _app = self.winfo_toplevel()
+        self._open_shift_btn = btn_fit(_st_row, "☀ Відкрити зміну", self._open_shift_click, C['green'])
+        self._close_shift_btn_d = btn_fit(_st_row, "☀ Закрити зміну ▾", _app._close_shift_menu, C['red'])
         # ── Placeholder для банера прострочених — прямо над сіткою плиток ──
         self._overdue_banner_frame = tk.Frame(self, bg=C['bg'])
         self._overdue_banner_frame.pack(fill='x', padx=20, pady=(0, 4))
@@ -14950,6 +16231,7 @@ class DashboardFrame(tk.Frame):
             pass
         try:
             self._shift_lbl.configure(text=f"👤 {self.user.get('full_name','')}  |  Зміна {shift_label}")
+            self._set_shift_buttons(str(shift_label).strip() != '—')
         except Exception:
             pass
 
@@ -15475,9 +16757,9 @@ class CleaningFrame(tk.Frame):
         for i,(key,lt,val,color) in enumerate(stat_data):
             self._stat_frame.columnconfigure(i,weight=1)
             c=ctk.CTkFrame(self._stat_frame,fg_color=color,corner_radius=12)
-            c.grid(row=0,column=i,padx=5,pady=5,sticky='ew',ipady=10)
-            val_lbl=lbl(c,val,22,True,'white'); val_lbl.pack(pady=(8,2))
-            lbl(c,lt,10,color='white').pack(pady=(0,8))
+            c.grid(row=0,column=i,padx=5,pady=5,sticky='ew',ipady=1)
+            val_lbl=lbl(c,val,17,True,'white'); val_lbl.pack(pady=(3,0))
+            lbl(c,lt,10,color='white').pack(pady=(0,3))
             self._stat_lbls[key]=val_lbl
 
         # Фільтр
@@ -17016,9 +18298,9 @@ class RoomsFrame(tk.Frame):
             for i,(key,lt,val,color) in enumerate(stat_defs):
                 self._stat_st.columnconfigure(i,weight=1)
                 c=ctk.CTkFrame(self._stat_st,fg_color=color,corner_radius=12)
-                c.grid(row=0,column=i,padx=4,pady=4,sticky='ew',ipady=8)
-                v_lbl=lbl(c,str(val),20,True,'white'); v_lbl.pack(pady=(8,2))
-                lbl(c,lt,9,color='white').pack(pady=(0,8))
+                c.grid(row=0,column=i,padx=4,pady=4,sticky='ew',ipady=1)
+                v_lbl=lbl(c,str(val),16,True,'white'); v_lbl.pack(pady=(3,0))
+                lbl(c,lt,9,color='white').pack(pady=(0,3))
                 self._stat_lbls[key]=v_lbl
 
     def _render_tiles(self, rooms):
@@ -17235,6 +18517,7 @@ class RoomsFrame(tk.Frame):
 
     def _do_checkin_dlg(self, bk, parent_win=None):
         """Відкриває діалог заселення для бронювання."""
+        if not _require_open_shift(self): return
         try:
             from app.modules.logic import get_booking
             full_bk = get_booking(bk['id']) or bk
@@ -17253,6 +18536,7 @@ class RoomsFrame(tk.Frame):
 
     def _new_booking_for_room(self, room, parent_win=None):
         """Відкриває діалог нового бронювання для конкретного номера."""
+        if not _require_open_shift(self): return
         try:
             top = self.winfo_toplevel()
             for w in top.winfo_children():
@@ -17482,6 +18766,7 @@ def _attach_guest_autocomplete(e_name, e_phone=None, e_series=None, e_pnum=None,
 
 def _open_booking_dlg(parent, room, click_date, on_save=None):
     """Відкриває BookingDlg з попередньо заповненим номером та датою."""
+    if not _require_open_shift(parent): return
     dlg = BookingDlg(parent, on_save=on_save)
     def prefill():
         try:
@@ -17857,7 +19142,8 @@ def _open_checkout_dlg(parent, bid, on_close=None):
         if on_close: on_close()
 
     bf = tk.Frame(main, bg=C['bg']); bf.pack(fill='x', pady=(5,0))
-    btn(bf, "🚪 Виселити та роздрукувати чек", do_checkout, C['yellow'], 290, height=44).pack(side='left', padx=(0,6))
+    btn(bf, "🚪 Виселити", lambda: _run_no_print(do_checkout), C['yellow'], 150, height=44).pack(side='left', padx=(0,6))
+    btn(bf, "🖨 Виселити і чек", do_checkout, C['accent'], 200, height=44).pack(side='left', padx=(0,6))
     btn(bf, "✖ Скасувати", win.destroy, C['red'], 110, height=44).pack(side='left')
 
 
@@ -18205,7 +19491,8 @@ def _open_checkin_existing(parent, b, room, on_save=None):
         if on_save: on_save()
 
     bf = tk.Frame(sc, bg=C['bg']); bf.pack(fill='x', padx=12, pady=10)
-    btn(bf, "✅ Заселити та роздрукувати чек", do_checkin, C['green'], 330, height=46).pack(side='left',padx=(0,6))
+    btn(bf, "✅ Заселити", lambda: _run_no_print(do_checkin), C['green'], 150, height=46).pack(side='left', padx=(0,6))
+    btn(bf, "🖨 Заселити і чек", do_checkin, C['accent'], 200, height=46).pack(side='left', padx=(0,6))
     btn(bf, "✖ Скасувати", win.destroy, C['red'], 120, height=46).pack(side='left')
 
 
@@ -18709,6 +19996,7 @@ def _ensure_room_category(parent, room):
 
 def _open_checkin_dlg(parent, room, click_date, on_save=None):
     """Вікно заселення: паспорт + оплата + залог → заселення + чек."""
+    if not _require_open_shift(parent): return
     from app.utils.db import query
     from app.modules.logic import get_rooms
     import datetime as _dt
@@ -19216,7 +20504,8 @@ def _open_checkin_dlg(parent, room, click_date, on_save=None):
 
     # Кнопки внизу
     bf = tk.Frame(sc, bg=C['bg']); bf.pack(fill='x', padx=12, pady=10)
-    btn(bf, "✅ Заселити та роздрукувати чек", do_checkin, C['green'], 330, height=46).pack(side='left',padx=(0,6))
+    btn(bf, "✅ Заселити", lambda: _run_no_print(do_checkin), C['green'], 150, height=46).pack(side='left', padx=(0,6))
+    btn(bf, "🖨 Заселити і чек", do_checkin, C['accent'], 200, height=46).pack(side='left', padx=(0,6))
     btn(bf, "✖ Скасувати", win.destroy, C['red'], 120, height=46).pack(side='left')
 
 
@@ -21301,7 +22590,8 @@ class CheckedinFrame(tk.Frame):
             win.destroy(); self._load()
 
         bf=tk.Frame(main,bg=C['bg']); bf.pack(fill='x',pady=(5,0))
-        btn(bf,"🚪 Виселити та роздрукувати чек",do_checkout,C['yellow'],290,height=44).pack(side='left',padx=(0,6))
+        btn(bf, "🚪 Виселити", lambda: _run_no_print(do_checkout), C['yellow'], 150, height=44).pack(side='left', padx=(0,6))
+        btn(bf, "🖨 Виселити і чек", do_checkout, C['accent'], 200, height=44).pack(side='left', padx=(0,6))
         btn(bf,"✖ Скасувати",win.destroy,C['red'],110,height=44).pack(side='left')
 
     def _extend(self):
@@ -21993,6 +23283,7 @@ class BookingsFrame(tk.Frame):
 
     def _checkin_dlg(self):
         """Вікно заселення з бронювань: паспорт + оплата + залог → чек → заселення."""
+        if not _require_open_shift(self): return
         bid = self._sel()
         if not bid: return
         # Раніше запити до БД (get_booking, SELECT rooms) виконувались тут-таки,
@@ -22281,10 +23572,12 @@ class BookingsFrame(tk.Frame):
             win.destroy(); self._load()
 
         bf = tk.Frame(sc, bg=C['bg']); bf.pack(fill='x',padx=12,pady=10)
-        btn(bf,"✅ Заселити та роздрукувати чек",do_checkin,C['green'],320,height=46).pack(side='left',padx=(0,6))
+        btn(bf, "✅ Заселити", lambda: _run_no_print(do_checkin), C['green'], 150, height=46).pack(side='left', padx=(0,6))
+        btn(bf, "🖨 Заселити і чек", do_checkin, C['accent'], 200, height=46).pack(side='left', padx=(0,6))
         btn(bf,"✖ Скасувати",win.destroy,C['red'],120,height=46).pack(side='left')
 
-    def _new(self): BookingDlg(self,on_save=self._load)
+    def _new(self):
+        if _require_open_shift(self): BookingDlg(self,on_save=self._load)
 
 # ══════════════════════════════════════════════════════
 class BookingDlg(ctk.CTkToplevel):
@@ -25989,9 +27282,9 @@ class CashierFrame(tk.Frame):
         ]):
             st.columnconfigure(i, weight=1)
             c = ctk.CTkFrame(st, fg_color=color, corner_radius=12)
-            c.grid(row=0, column=i, padx=6, pady=4, sticky='ew', ipady=4)
-            val_lbl = lbl(c, val, 18, True, 'white'); val_lbl.pack(pady=(6,0))
-            lbl(c, lt, 10, color='white').pack(pady=(0,6))
+            c.grid(row=0, column=i, padx=6, pady=4, sticky='ew', ipady=0)
+            val_lbl = lbl(c, val, 15, True, 'white'); val_lbl.pack(pady=(3,0))
+            lbl(c, lt, 10, color='white').pack(pady=(0,3))
             self._stat_lbls[key] = val_lbl
 
         # cash_total / card_total / transfer_total вже обраховано з SQL вище
@@ -26007,9 +27300,9 @@ class CashierFrame(tk.Frame):
             ("🔒 Залишок залогів",  f"{max(dep_total_bg + _op_dep - ret_total, 0):.0f}₴", '#e67e22',   'dep_split'),
         ]):
             c = ctk.CTkFrame(sf, fg_color=color, corner_radius=10)
-            c.grid(row=0, column=col, padx=8, pady=4, sticky='ew', ipady=4)
-            val_lbl = lbl(c, val, 19, True, 'white'); val_lbl.pack(pady=(6,0))
-            lbl(c, lt, 10, color='white').pack(pady=(0,6))
+            c.grid(row=0, column=col, padx=8, pady=4, sticky='ew', ipady=0)
+            val_lbl = lbl(c, val, 15, True, 'white'); val_lbl.pack(pady=(3,0))
+            lbl(c, lt, 10, color='white').pack(pady=(0,3))
             self._split_lbls[key] = val_lbl
 
         METHOD_UA = {'cash':'готівка','card':'картка','transfer':'переказ','online':'онлайн'}
@@ -26596,7 +27889,7 @@ class RestaurantFrame(tk.Frame):
         main = tk.Frame(self, bg=C['bg']); main.pack(fill='both', expand=True, padx=15, pady=(0,10))
 
         # ══ ЛІВА ПАНЕЛЬ: Додати позицію ═════════════════════════════════
-        left = ctk.CTkFrame(main, fg_color=C['card'], corner_radius=12, width=340)
+        left = ctk.CTkFrame(main, fg_color=C['card'], corner_radius=12, width=470)
         left.pack(side='left', fill='both', padx=(0,6)); left.pack_propagate(False)
 
         # Заголовок
@@ -26619,7 +27912,7 @@ class RestaurantFrame(tk.Frame):
         self._cat_option = ctk.CTkOptionMenu(
             cat_row, variable=self._cat_var,
             values=['Всі'],
-            width=220, height=30,
+            width=300, height=30,
             fg_color=C['card2'], button_color=C['accent'],
             dropdown_fg_color=C['card'], dropdown_hover_color=C['accent'],
             font=('Segoe UI', 11),
@@ -26649,9 +27942,9 @@ class RestaurantFrame(tk.Frame):
         self.menu_lb.heading('name',  text='Назва товару')
         self.menu_lb.heading('stock', text='К-сть')
         self.menu_lb.heading('price', text='Ціна')
-        self.menu_lb.column('name',  width=170, stretch=True,  minwidth=100)
-        self.menu_lb.column('stock', width=50,  stretch=False, anchor='center', minwidth=40)
-        self.menu_lb.column('price', width=70,  stretch=False, anchor='e',      minwidth=55)
+        self.menu_lb.column('name',  width=250, stretch=True,  minwidth=120)
+        self.menu_lb.column('stock', width=75,  stretch=False, anchor='center', minwidth=55)
+        self.menu_lb.column('price', width=95,  stretch=False, anchor='e',      minwidth=70)
         self.menu_lb.pack(side='left', fill='both', expand=True)
         vsb_m.config(command=self.menu_lb.yview)
         self.menu_lb.bind('<MouseWheel>', lambda e: self.menu_lb.yview_scroll(int(-1*(e.delta/120)), 'units'))
@@ -26736,6 +28029,7 @@ class RestaurantFrame(tk.Frame):
 
     def _new_order_btn(self):
         """Створити нове пусте замовлення."""
+        if not _require_open_shift(self): return
         try:
             from app.utils.db import get_conn as _gc_no
             with _gc_no() as _c:
@@ -27619,6 +28913,7 @@ class RestaurantFrame(tk.Frame):
         return RestaurantFrame._roi_columns_cache
 
     def _add_item(self):
+        if not _require_open_shift(self): return
         if self._rest_locked(): return
         if not self.cur_order:
             messagebox.showwarning("","Спочатку створіть замовлення (кнопка ➕ Нове)")
@@ -29495,9 +30790,9 @@ class _BookableObjectFrame(tk.Frame):
             for i,(key,lt,val,color) in enumerate(defs):
                 self._bof_stat_st.columnconfigure(i, weight=1)
                 c = ctk.CTkFrame(self._bof_stat_st, fg_color=color, corner_radius=12)
-                c.grid(row=0, column=i, padx=4, pady=4, sticky='ew', ipady=8)
-                v_lbl = lbl(c, str(val), 20, True, 'white'); v_lbl.pack(pady=(8,2))
-                lbl(c, lt, 9, color='white').pack(pady=(0,8))
+                c.grid(row=0, column=i, padx=4, pady=4, sticky='ew', ipady=1)
+                v_lbl = lbl(c, str(val), 16, True, 'white'); v_lbl.pack(pady=(3,0))
+                lbl(c, lt, 9, color='white').pack(pady=(0,3))
                 self._bof_stat_lbls[key] = v_lbl
 
     def _render_bof_tiles(self):
@@ -29904,6 +31199,7 @@ class _SaunaTimeFields:
 
 def _open_sauna_checkin_dlg(parent, room, on_save=None, booking=None):
     """Вікно заселення БАНІ: оплата за годину, вибір кількості годин."""
+    if not _require_open_shift(parent): return
     from app.utils.db import query
     import datetime as _dt
 
@@ -30416,11 +31712,13 @@ def _open_sauna_checkin_dlg(parent, room, on_save=None, booking=None):
         if on_save: on_save()
 
     bf = tk.Frame(sc, bg=C['bg']); bf.pack(fill='x', padx=12, pady=10)
-    btn(bf,"🔥 Заселити та роздрукувати чек", do_checkin, C['green'], 320, height=46).pack(side='left',padx=(0,6))
+    btn(bf, "🔥 Заселити", lambda: _run_no_print(do_checkin), C['green'], 150, height=46).pack(side='left', padx=(0,6))
+    btn(bf, "🖨 Заселити і чек", do_checkin, C['accent'], 200, height=46).pack(side='left', padx=(0,6))
     btn(bf,"✖ Скасувати", win.destroy, C['red'], 120, height=46).pack(side='left')
 
 def _open_sauna_booking_dlg(parent, room, on_save=None):
     """Бронювання бані: вибір дати, часу, тривалості та залогу."""
+    if not _require_open_shift(parent): return
     from app.utils.db import query, get_conn
     import datetime as _dt
 
@@ -31158,21 +32456,22 @@ class ReportsFrame(tk.Frame):
         if is_admin:
             # Адмін бачить всі звіти + фільтр дат
             lbl(cf,"З:",11,color=C['text2']).pack(side='left',padx=(24,3),pady=8)
-            self.e_from=ent(cf,w=120); self.e_from.insert(0,str(date.today().replace(day=1)))
+            self.e_from=DateField(cf,width=96,on_change=lambda: self._mark_stale()); self.e_from.insert(0,str(date.today().replace(day=1)))
             self.e_from.pack(side='left',padx=(0,8))
             lbl(cf,"По:",11,color=C['text2']).pack(side='left',padx=(0,3))
-            self.e_to=ent(cf,w=120); self.e_to.insert(0,str(date.today()+timedelta(days=1)))
+            self.e_to=DateField(cf,width=96,on_change=lambda: self._mark_stale()); self.e_to.insert(0,str(date.today()+timedelta(days=1)))
             self.e_to.pack(side='left',padx=(0,8))
             self.rep_type=ctk.StringVar(value='Дохід')
             ctk.CTkOptionMenu(cf,
                 values=['Дохід','Завантаженість','Послуги','Ресторан','Платежі','Заїзди','Виїзди','Переселення','Прибирання','Зміни','X-звіт','Z-звіт'],
                 variable=self.rep_type,width=160,fg_color=C['card2'],button_color=C['accent'],
-                command=lambda _v: self._show()).pack(side='left',padx=8)   # вибір типу звіту одразу показує його
+                command=lambda _v: self._mark_stale()).pack(side='left',padx=8)   # вибір типу звіту одразу показує його
+            btn(cf,"▶ Сформувати",self._form_report,C['accent'],140).pack(side='left',padx=5,pady=8)
             btn(cf,"📥 Excel",self._export_excel_report,'#27ae60',100).pack(side='left',padx=5,pady=8)
+            self._stale_lbl=lbl(cf,"",10,color=C['yellow']); self._stale_lbl.pack(side='left',padx=6)
             # зміна дати (Enter або вихід із поля) теж одразу оновлює звіт
             for _e in (self.e_from, self.e_to):
-                _e.bind('<Return>', lambda ev: self._show())
-                _e.bind('<FocusOut>', lambda ev: self._show_if_dates_changed())
+                _e.bind('<Return>', lambda ev: self._form_report())
             # Пошук по таблиці звіту — в цьому ж рядку (заповнюється для Завантаженості, Послуг, Ресторану, Заїздів, Виїздів, Переселення)
             self._search_slot=tk.Frame(cf,bg=C['card']); self._search_slot.pack(side='left',padx=(10,0))
         else:
@@ -31182,7 +32481,9 @@ class ReportsFrame(tk.Frame):
             lbl(cf,"Звіт зміни:",12,True).pack(side='left',padx=(12,6),pady=10)
             ctk.CTkOptionMenu(cf,values=['X-звіт','Z-звіт'],
                 variable=self.rep_type,width=140,fg_color=C['card2'],button_color=C['accent'],
-                command=lambda _v: self._show()).pack(side='left',padx=4)
+                command=lambda _v: self._mark_stale()).pack(side='left',padx=4)
+            btn(cf,"▶ Сформувати",self._form_report,C['accent'],140).pack(side='left',padx=8,pady=8)
+            self._stale_lbl=lbl(cf,"",10,color=C['yellow']); self._stale_lbl.pack(side='left',padx=6)
             lbl(cf,f"Дата: {date.today().strftime('%d.%m.%Y')}",11,color=C['text2']).pack(side='left',padx=10)
 
         # Контейнер з прокруткою через Canvas — працює на Windows і Linux
@@ -31218,7 +32519,32 @@ class ReportsFrame(tk.Frame):
         # При вході миші в зону результатів — прив'язати до прямих дітей
         self.result.bind('<Enter>', lambda e: _rebind_safe(self.result))
         # Запустити після рендеру через after
-        self.after(100, self._show)
+        self._formed = False
+        self.after(100, self._show_placeholder)
+
+    def _show_placeholder(self):
+        """Порожній екран до натискання «Сформувати»."""
+        try:
+            for w in self.result.winfo_children(): w.destroy()
+            lbl(self.result,"Оберіть період і тип звіту, потім натисніть  «▶ Сформувати»",14,
+                color=C['text2']).pack(pady=80)
+            self._do_print_report_fn = None
+        except Exception: pass
+
+    def _mark_stale(self):
+        """Параметри змінено — звіт НЕ перебудовується сам; підказка натиснути «Сформувати»."""
+        try:
+            if getattr(self, '_formed', False):
+                self._stale_lbl.configure(text="параметри змінено — натисніть «Сформувати»")
+        except Exception: pass
+
+    def _form_report(self):
+        """▶ Сформувати: будує звіт за вибраними датами/типом; далі його можна друкувати."""
+        self._formed = True
+        try: self._stale_lbl.configure(text="")
+        except Exception: pass
+        self._show_dedupe_key = None
+        self._show()
 
     def _show_if_dates_changed(self):
         """Оновлює звіт при виході з поля дати, лише якщо дату справді змінили."""
@@ -31506,6 +32832,40 @@ class ReportsFrame(tk.Frame):
             messagebox.showinfo("", "Спочатку сформуйте звіт")
 
     def _show(self):
+        """Показує звіт; після малювання прибирає внутрішні смуги прокрутки ВСІХ таблиць —
+        лишається одна головна прокрутка сторінки."""
+        import time as _tm
+        try:
+            _key = (self.e_from.get().strip() if self.e_from else '', self.e_to.get().strip() if self.e_to else '',
+                    self.rep_type.get())
+        except Exception:
+            _key = None
+        _now = _tm.monotonic()
+        # дубль того ж запиту протягом 0.4 с (подія вибору + FocusOut + календар) — пропускаємо: звіт важкий
+        if _key is not None and _key == getattr(self, '_show_dedupe_key', None) and \
+           _now - getattr(self, '_show_dedupe_ts', 0) < 0.4:
+            return
+        self._show_dedupe_key = _key; self._show_dedupe_ts = _now
+        try:
+            self._show_impl()
+        finally:
+            try:
+                if getattr(self, '_strip_job', None): self.after_cancel(self._strip_job)
+                self._strip_job = self.after(450, self._strip_inner_scrollbars)
+            except Exception: pass
+
+    def _strip_inner_scrollbars(self):
+        def _walk(w):
+            for ch in list(w.winfo_children()):
+                if isinstance(ch, ttk.Treeview):
+                    try: _single_page_scroll(ch, ch.master, self._canvas)
+                    except Exception: pass
+                else:
+                    _walk(ch)
+        try: _walk(self.result)
+        except Exception as _e_strip: log_error('strip inner scrollbars', _e_strip)
+
+    def _show_impl(self):
         from app.modules.logic import (report_revenue,report_occupancy,report_services,
                                         report_payments,report_arrivals,report_departures)
         try:
@@ -32267,6 +33627,8 @@ class ReportsFrame(tk.Frame):
             _tv_autofit_scroll(_pay_tv, _pay_cols,
                 ['Дата/час','Кімната','Гість','Метод','Сума','Зміна (хто)','Призначення'],
                 _tf_pay, wide_col='note')
+            try: _single_page_scroll(_pay_tv, _tf_pay, self._canvas)
+            except Exception as _e_sp3: log_error('payments single scroll', _e_sp3)
             rows = []; cols = []; headers = []; widths = []  # вже відрендерили вручну
             def _print_payments_report():
                 _rows_pr = []
@@ -32579,6 +33941,9 @@ class ReportsFrame(tk.Frame):
             _tv_autofit_scroll(tree, list(cols), list(headers), ff, wide_col=list(cols)[-1])
         except Exception as _e_fit:
             log_error('generic report autofit', _e_fit)
+        # Одна головна прокрутка: внутрішню вертикальну смугу таблиці прибрано, висота = кількість рядків
+        try: _fit_h = _single_page_scroll(tree, ff, self._canvas)
+        except Exception as _e_sp: log_error('generic single scroll', _e_sp); _fit_h = (lambda *a: None)
 
         # Клік по шапці сортує колонку; поле пошуку працює по всіх видимих полях.
         try:
@@ -32588,6 +33953,8 @@ class ReportsFrame(tk.Frame):
                 tree._remember_all_rows()
             def _on_report_search(_event=None):
                 _apply_report_filter(_report_search.get())
+                try: _fit_h()
+                except Exception: pass
                 try:
                     visible = len(tree.get_children(''))
                     _report_count.configure(text=f'Записів: {visible} / {len(rows)}')
@@ -32701,6 +34068,8 @@ class ReportsFrame(tk.Frame):
             _tv_autofit_scroll(tree_sh, list(cols), list(headers), ff_sh, wide_col='deposits', hdr_tag='total_row')
         except Exception as _e_fit3:
             log_error('shifts list autofit', _e_fit3)
+        try: _single_page_scroll(tree_sh, ff_sh, self._canvas)
+        except Exception as _e_sp1: log_error('shifts single scroll', _e_sp1)
 
         def _selected_shifts():
             return [self._shifts_row_map[iid] for iid in tree_sh.selection() if iid in self._shifts_row_map]
@@ -32876,6 +34245,8 @@ class ReportsFrame(tk.Frame):
                         status_map3.get(e.get('new_status',''), e.get('new_status','')),
                         e.get('note','')))
                 ff_cl.pack(fill='both', expand=True, padx=10, pady=(0,10))
+                try: _single_page_scroll(cl_t, ff_cl, self._canvas)
+                except Exception as _e_sp4: log_error('shift cleaning single scroll', _e_sp4)
             else:
                 lbl(log_f, "Прибирань за цю зміну не зафіксовано", 11, color=C['text2']).pack(anchor='w', padx=12, pady=(0,10))
         except Exception as _e_cl:
@@ -34007,13 +35378,8 @@ class ReportsFrame(tk.Frame):
             btn(title_row, "🖨 Друкувати цю зміну", _do_print_shift_table, C['card2'], 190, height=34).pack(side='right', padx=4, pady=(8, 4))
 
             # Таблиця без власної прокрутки: показуємо всі рядки, а гортає ОДНА головна смуга сторінки
-            try:
-                tv_sh.configure(height=max(len(tv_sh.get_children()), 1))
-                for _w in ff_sh.winfo_children():
-                    if isinstance(_w, ttk.Scrollbar): _w.grid_remove()
-                tv_sh.bind('<MouseWheel>', lambda e: (self._canvas.yview_scroll(int(-1*(e.delta/120)), 'units'), 'break')[1])
-            except Exception as _e_ns:
-                log_error("table no-inner-scroll", _e_ns)
+            try: _single_page_scroll(tv_sh, ff_sh, self._canvas)
+            except Exception as _e_ns: log_error("table no-inner-scroll", _e_ns)
             ff_sh.pack(fill='both', expand=True, padx=10, pady=(0,10))
 
             if allow_close and is_z:
@@ -35443,9 +36809,9 @@ class ShiftClosedDlg(ctk.CTkToplevel):
             ("🏦 Переказ",  f"{transfer_amt:.2f}₴",  '#9b59b6'),
         ]):
             c = ctk.CTkFrame(st, fg_color=color, corner_radius=12)
-            c.grid(row=0, column=col, padx=6, pady=4, sticky='ew', ipady=10)
-            lbl(c, val, 26, True, 'white').pack(pady=(10,2))
-            lbl(c, lt, 11, color='white').pack(pady=(0,10))
+            c.grid(row=0, column=col, padx=6, pady=4, sticky='ew', ipady=1)
+            lbl(c, val, 18, True, 'white').pack(pady=(4,0))
+            lbl(c, lt, 11, color='white').pack(pady=(0,4))
 
         tot = card(scroll); tot.pack(fill='x', pady=5)
         lbl(tot, f"✅  Разом за зміну: {total:.2f}₴", 20, True, '#9b59b6').pack(pady=12)
@@ -35887,6 +37253,8 @@ class GuestDatabaseFrame(tk.Frame):
         _gp_btn.pack(side='left', padx=8, pady=8)
         btn(tb, '➕ Додати гостя', self._add_guest_dlg, C['green'], 150, height=32).pack(side='left', padx=4, pady=8)
         btn(tb, '🚩 Помітка', self._mark_selected, '#c0392b', 120, height=32).pack(side='left', padx=4, pady=8)
+        self._bl_btn = btn(tb, '⛔ Чорний список', self._toggle_blacklist_view, '#7b1e1e', 190, height=32)
+        self._bl_btn.pack(side='left', padx=4, pady=8)
         lbl(tb, 'Показати:', 11, color=C['text2']).pack(side='left', padx=(12, 3))
         self._mark_var = tk.StringVar(value='Усі')
         ctk.CTkOptionMenu(tb, values=['Усі', '⛔ Чорний список', '⚠️ Увага', '⭐ VIP', 'З помітками', 'Без помітки'],
@@ -36095,7 +37463,17 @@ class GuestDatabaseFrame(tk.Frame):
             _bl = sum(1 for r in self._all_rows if r.get('mark') == 'blacklist')
             self._total_lbl.configure(text=f"Всього: {len(self._all_rows)} | Постійних: {rep}"
                                            + (f" | ⛔ ЧС: {_bl}" if _bl else ""))
+            _on = self._mark_var.get() == _GUEST_MARKS['blacklist'][0]
+            self._bl_btn.configure(
+                text=("↩ Усі гості" if _on else f"⛔ Чорний список ({_bl})"),
+                fg_color=('#555b66' if _on else '#7b1e1e'))
         except Exception: pass
+
+    def _toggle_blacklist_view(self):
+        """⛔ Показати лише чорний список; повторне натискання — знову всіх гостей."""
+        _bl_name = _GUEST_MARKS['blacklist'][0]
+        self._mark_var.set('Усі' if self._mark_var.get() == _bl_name else _bl_name)
+        self._filter()
 
     def _mark_selected(self):
         """🚩 Помітка для позначених (☑) гостей або для виділеного рядка."""
@@ -36820,6 +38198,7 @@ class SettingsFrame(tk.Frame):
             ("🛏 Номери",         "_rooms_tab"),
             ("🏷 Категорії",      "_cats_tab"),
             ("🍽 Меню",           "_menu_tab"),
+            ("🎨 Тема оформлення", "_theme_tab"),
             ("🪑 Столики",        "_tables_tab"),
             ("👥 Користувачі",    "_users_tab"),
             ("🧹 Прибиральниці",  "_cleaners_tab"),
@@ -36839,8 +38218,7 @@ class SettingsFrame(tk.Frame):
         #    якщо не вміщаються в ширину — переносяться на наступний рядок ──
         def _plain(n): return n.split(' ', 1)[1] if ' ' in n else n
 
-        nav_outer = tk.Frame(self, bg=C['bg'])
-        nav_outer.pack(fill='x', padx=14, pady=(6, 4))
+        nav_outer = tk.Frame(self, bg=C['bg'])   # (не показується: розділи тепер на стартовій сторінці)
 
         self._settings_nav_btns = {}
         self._settings_nav_imgs = {}
@@ -36888,27 +38266,53 @@ class SettingsFrame(tk.Frame):
                 try: log_error("_wrap_settings_nav", _e)
                 except Exception: pass
         self._wrap_settings_nav = _wrap_settings_nav
-        nav_outer.pack_propagate(False)
-        nav_outer.configure(height=38)
-        nav_outer.bind('<Configure>', lambda e: nav_outer.after(60, _wrap_settings_nav))
-        nav_outer.after(80, _wrap_settings_nav)
-        nav_outer.after(400, _wrap_settings_nav)
 
         # ── Контейнер вмісту ────────────────────────────────────────────────
         self._settings_content = tk.Frame(self, bg=C['card'])
-        self._settings_content.pack(fill='both', expand=True, padx=20, pady=(0, 10))
+        self._settings_content.pack(fill='both', expand=True, padx=20, pady=(10, 10))
+
+        _app = self.winfo_toplevel()
+        _EXTRA = [("🔑  Пароль", lambda: _acct_forgot_password_dlg(_app, self.user.get('username', ''), locked=True))]
+        if _is_developer(self.user):
+            _EXTRA.append(("🔒  Блокування", lambda: _app_lock_dlg(_app, self.user)))
+
+        # Смуга розділу: ⬅ Назад до налаштувань · назва розділу (видима лише всередині розділу)
+        _sbar = tk.Frame(self, bg=C['bg'])
+        btn(_sbar, "⬅ Назад до налаштувань", lambda: _settings_home(), C['card2'], 230, height=34
+            ).pack(side='left', padx=(20, 12), pady=(8, 0))
+        _stitle = tk.Label(_sbar, text="", font=('Segoe UI', 15, 'bold'), bg=C['bg'], fg=C['text'])
+        _stitle.pack(side='left', pady=(8, 0))
+
+        # Стартова сторінка: плитки всіх розділів
+        _home = tk.Frame(self._settings_content, bg=C['bg'])
+        _COLS = 4
+        for _c in range(_COLS): _home.columnconfigure(_c, weight=1, uniform='sh')
+        for _i, (_n, _) in enumerate(_TAB_LIST):
+            ctk.CTkButton(
+                _home, text="  " + _plain(_n), height=64,
+                image=self._settings_nav_imgs.get(_n), compound='left',
+                fg_color=C['card'], hover_color=C['accent'], text_color='white',
+                font=('Segoe UI', 14, 'bold'), corner_radius=10, anchor='w',
+                command=lambda n=_n: _switch_settings_tab(n)
+            ).grid(row=_i // _COLS, column=_c if False else _i % _COLS, padx=8, pady=8, sticky='ew')
+        # Акаунт: Пароль / Блокування — окремий ряд знизу
+        _r0 = (len(_TAB_LIST) + _COLS - 1) // _COLS + 1
+        tk.Label(_home, text="Акаунт і безпека", font=('Segoe UI', 12, 'bold'),
+                 bg=C['bg'], fg=C['text2']).grid(row=_r0, column=0, columnspan=_COLS, sticky='w', padx=10, pady=(14, 2))
+        for _j, (_t, _cmd) in enumerate(_EXTRA):
+            ctk.CTkButton(_home, text=_t, height=64, fg_color=C['card'], hover_color=C['accent'],
+                          text_color='white', font=('Segoe UI', 14, 'bold'), corner_radius=10,
+                          anchor='w', command=_cmd
+            ).grid(row=_r0 + 1, column=_j, padx=8, pady=8, sticky='ew')
 
         _tab_built = set()
         _tab_frames = {}
 
         def _switch_settings_tab(name):
-            # Підсвітка активної кнопки
-            for n, b in self._settings_nav_btns.items():
-                b.configure(
-                    fg_color=C['accent'] if n == name else C['card2'],
-                    text_color='white'
-                )
             self._active_settings_tab = name
+            _home.pack_forget()
+            _stitle.configure(text=_plain(name))
+            _sbar.pack(fill='x', before=self._settings_content)
 
             # Сховати всі фрейми
             for f in _tab_frames.values():
@@ -36926,12 +38330,17 @@ class SettingsFrame(tk.Frame):
                         log_error(f"SettingsFrame tab '{name}'", e)
             else:
                 _tab_frames[name].pack(fill='both', expand=True)
-            # «Меню» відкривається в окремому повноцінному вікні
-            if name == "🍽 Меню":
-                self.after(60, lambda: _open_menu_window(self, self.user))
 
-        # Перша вкладка
-        _switch_settings_tab("🛏 Номери")
+        def _settings_home():
+            for f in _tab_frames.values():
+                f.pack_forget()
+            _sbar.pack_forget()
+            self._active_settings_tab = None
+            _home.pack(fill='both', expand=True, padx=12, pady=12)
+        self._settings_home = _settings_home
+
+        # Стартова сторінка Налаштувань
+        _settings_home()
 
         # Зберігаємо посилання для зовнішнього доступу (наприклад _log_tab)
         self._switch_settings_tab = _switch_settings_tab
@@ -37474,6 +38883,7 @@ class SettingsFrame(tk.Frame):
         bot = tk.Frame(p, bg=C['bg']); bot.pack(side='bottom', fill='x', padx=10, pady=(6,10))
         btn(bot, "🖨️ Відкрити / Друк", _reprint, C['accent'], 170, height=36).pack(side='left', padx=4)
         btn(bot, "✏️ Редагувати", _edit, C['card2'], 150, height=36).pack(side='left', padx=4)
+        btn(bot, "🗑 Видалити", lambda: _invoice_delete_selected(tree, _rows_cache, _refresh), C['red'], 130, height=36).pack(side='left', padx=4)
         btn(bot, "🔄 Оновити", _refresh, C['card2'], 130, height=36).pack(side='left', padx=4)
 
         ff.pack(fill='both', expand=True, padx=10, pady=6)
@@ -38368,13 +39778,9 @@ class SettingsFrame(tk.Frame):
         btn(f, "✖ Закрити", win.destroy, C['card2'], 120, height=34).pack(pady=(0,10))
 
     def _menu_tab(self,p):
-        """Вкладка «Меню»: редактор відкривається в окремому повноцінному вікні."""
+        """Вкладка «Меню»: редактор прямо у вікні налаштувань (як інші розділи)."""
         self._menu_p=p
-        box=card(p); box.pack(fill='x',padx=6,pady=20)
-        lbl(box,"🍽  Меню ресторану / бару",20,True).pack(anchor='w',padx=20,pady=(20,4))
-        lbl(box,"Редактор меню відкрито в окремому вікні: прайс-лист із прямим редагуванням, додаванням і видаленням позицій,\n"
-                "імпорт/експорт XLS, штрих-коди, категорії та друк.",11,color=C['text2']).pack(anchor='w',padx=20)
-        btn(box,"🍽  Відкрити меню",lambda:_open_menu_window(self,self.user),C['green'],240,height=44).pack(anchor='w',padx=20,pady=20)
+        _embed_menu_editor(p, self.user)
 
     # ── вбудований xlsx-writer/reader (без зовнішніх бібліотек) ─────────
     @staticmethod
@@ -39452,6 +40858,7 @@ class SettingsFrame(tk.Frame):
         btn(tb,"➕ Додати",lambda:self._user_dlg(p),width=130).pack(side='left',padx=4)
         btn(tb,"✏️ Ред.",lambda:self._user_edit(p),C['card2'],100).pack(side='left',padx=4)
         btn(tb,"🗑 Видалити",lambda:self._user_del(p),C['red'],120).pack(side='left',padx=4)
+        btn(tb,"✉ Відправка кодів",lambda:_acct_delivery_settings_dlg(self),C['card2'],170).pack(side='left',padx=4)
         refresh_btn(tb, lambda:self._load_users(), side='left', padx=4, pady=6)
         # 👁 Пароль: за замовчуванням ВИДНО (адмін), за потреби можна сховати кнопкою
         self._users_show_pw = True
@@ -39699,10 +41106,16 @@ class SettingsFrame(tk.Frame):
 
     def _user_dlg(self,p,usr=None):
         from app.modules.logic import save_user
-        win=dlg_win(self,"Користувач","430x360"); f=card(win); f.pack(fill='both',expand=True,padx=15,pady=15)
+        win=dlg_win(self,"Користувач","430x430"); f=card(win); f.pack(fill='both',expand=True,padx=15,pady=15)
         flds={}
         rows=[("Ім'я та прізвище *",'full_name',usr['full_name'] if usr else ''),("Новий пароль",'password','')]
         if not usr: rows.insert(0,("Логін *",'username',''))
+        _c0 = {}
+        if usr:
+            try: _c0 = _acct_get_contacts(user_id=usr['id']) or {}
+            except Exception: _c0 = {}
+        rows += [("Email (відновлення пароля)",'email',_c0.get('email') or ''),
+                 ("Телефон (відновлення пароля)",'phone',_c0.get('phone') or '')]
         for lt,key,val in rows:
             r=row_frm(f)
             ctk.CTkLabel(r,text=lt,font=('Segoe UI',11),text_color=C['text2'],width=155,anchor='w').pack(side='left')
@@ -39718,9 +41131,13 @@ class SettingsFrame(tk.Frame):
             if not usr: data['username']=flds.get('username',type('',(),{'get':lambda s:''})()).get().strip()
             if not data['full_name']: messagebox.showerror("","Введіть ім'я"); return
             if not usr and not data['username']: messagebox.showerror("","Введіть логін"); return
+            _em=flds['email'].get().strip(); _ph=_acct_norm_phone(flds['phone'].get())
+            if _em and not _acct_valid_email(_em): messagebox.showerror("","Некоректний email"); return
+            if _ph is None: messagebox.showerror("","Некоректний телефон (напр. +380671234567)"); return
 
             def _do_save():
                 save_user(data,usr['id'] if usr else None)
+                _acct_set_contacts(usr['username'] if usr else data['username'], _em, _ph)
 
             def _on_success(_r):
                 try: self._load_users(); win.destroy()
@@ -39762,6 +41179,37 @@ class SettingsFrame(tk.Frame):
             except Exception as e: messagebox.showerror("Помилка",str(e))
 
     # ── ЛІВА ПАНЕЛЬ (назва готелю + вмикання/вимикання пунктів меню) ────
+    def _theme_tab(self, p):
+        """Вибір теми оформлення: стандартна / новорічна / 8 Березня."""
+        box = card(p); box.pack(fill='x', padx=6, pady=14)
+        lbl(box, "🎨  Тема оформлення", 20, True).pack(anchor='w', padx=20, pady=(18, 2))
+        lbl(box, "Змінює фон і кольори програми та додає святкову гірлянду зверху.\n"
+                 "Зміна набуває чинності після перезапуску програми.", 11, color=C['text2']
+            ).pack(anchor='w', padx=20, pady=(0, 10))
+        var = tk.StringVar(value=_THEME_KEY)
+        row = tk.Frame(box, bg=C['card']); row.pack(fill='x', padx=14, pady=(0, 8))
+        for k, t in _THEMES.items():
+            pal = dict(C); pal.update(t['pal'])
+            if k == 'default': pal = {'bg': '#0f1117', 'card': '#1a1d27', 'card2': '#22263a',
+                                      'border': '#2d3148', 'accent': '#4f8ef7'}
+            tile = tk.Frame(row, bg=pal['bg'], highlightthickness=2, highlightbackground=C['border'])
+            tile.pack(side='left', padx=8, pady=6)
+            tk.Label(tile, text=t['icon'], font=('Segoe UI Emoji', 30), bg=pal['bg'], fg='white').pack(padx=40, pady=(12, 0))
+            sw = tk.Frame(tile, bg=pal['bg']); sw.pack(pady=6)
+            for ck in ('card', 'card2', 'border', 'accent'):
+                tk.Frame(sw, bg=pal[ck], width=26, height=14).pack(side='left', padx=2)
+            ctk.CTkRadioButton(tile, text=t['name'], variable=var, value=k,
+                               font=('Segoe UI', 13, 'bold'), text_color='white').pack(padx=14, pady=(0, 14))
+        def _apply():
+            k = var.get()
+            try: _save_theme_key(k)
+            except Exception as e:
+                messagebox.showerror("Помилка", f"Не вдалось зберегти тему:\n{e}"); return
+            messagebox.showinfo("Тему збережено",
+                f"Тема «{_THEMES[k]['name']}» буде застосована після перезапуску програми.\n"
+                "Закрийте програму та відкрийте її знову.")
+        btn(box, "💾  Зберегти тему", _apply, C['green'], 220, height=42).pack(anchor='w', padx=20, pady=(6, 20))
+
     def _sidebar_tab(self, p):
         import json as _jsb
         scroll = ctk.CTkScrollableFrame(p, fg_color=C['bg'])
@@ -42105,6 +43553,15 @@ class SettingsFrame(tk.Frame):
         lbl(mc, "  ⚠️ Google Drive блокує .py файли — використайте GitHub або власний сервер",
             10, color=C['yellow']).pack(anchor='w', padx=12, pady=(0,4))
 
+        _auto_var = tk.BooleanVar(value=bool((_load_app_settings() or {}).get('auto_update', True)))
+        ctk.CTkCheckBox(mc, text="Автоматично перевіряти (раз на годину) і встановлювати оновлення",
+                        variable=_auto_var, font=('Segoe UI', 11), text_color=C['text'],
+                        command=lambda: _save_app_settings({'auto_update': bool(_auto_var.get())})
+                        ).pack(anchor='w', padx=14, pady=(4, 2))
+        lbl(mc, "  Автоустановка працює з прямим посиланням (GitHub, власний сервер, Dropbox) і лише коли версія\n"
+                "  на сервері вища за поточну (змінюйте APP_VERSION при кожному випуску). MEGA — лише повідомлення.",
+            10, color=C['text2']).pack(anchor='w', padx=12, pady=(0, 4))
+
         mb = tk.Frame(mc, bg=C['card']); mb.pack(fill='x', padx=12, pady=(0,4))
         _mi_lbl = lbl(mb, "Натисніть «Перевірити» щоб порівняти версії", 11, color=C['text2'])
         _mi_lbl.pack(anchor='w', pady=(0,4))
@@ -43131,6 +44588,262 @@ class _MenuSheetFrame(tk.Frame):
         t.item(iid, values=vals)
         if next_col and next_col != col:
             self.after(40, lambda: self._edit(iid, next_col))
+
+
+
+def _embed_menu_editor(host, user):
+    """Вбудовує редактор меню (прайс-лист + кнопки) прямо у фрейм host."""
+    top = host.winfo_toplevel()
+    helper = _MenuEditorFrame(host, user)
+
+    def _extras(tb):
+        def _b(text, cmd, color):
+            btn_fit(tb, text, cmd, color, pad=26, size=10, height=36).pack(side='left', padx=3)
+        _b("🏷 Категорії", lambda: helper._menu_categories_dlg(), '#8e44ad')
+        _b("🔖 Штрих-коди", lambda: helper._barcode_quick_dlg(top), '#e67e22')
+        tk.Frame(tb, bg=C['border'], width=1, height=28).pack(side='left', padx=6, pady=2)
+        _b("📥 Імпорт XLS", lambda: helper._menu_import_xls(), C['green'])
+        _b("📤 Експорт XLS", lambda: helper._menu_export_report_xls(), '#9b59b6')
+        _b("📤 Шаблон XLS", lambda: helper._menu_export_xls(), '#7d3c98')
+        tk.Frame(tb, bg=C['border'], width=1, height=28).pack(side='left', padx=6, pady=2)
+        _b("🖨 Друк", lambda: helper._menu_print_html(), '#2980b9')
+        _b("🔧 Кракозябри", lambda: helper._menu_fix_mojibake(), '#d35400')
+
+    sheet = _MenuSheetFrame(host, user, extras=_extras)
+    helper._menu_sheet = sheet
+    sheet.pack(fill='both', expand=True, padx=12, pady=12)
+    host._menu_helper = helper
+    host._menu_sheet_w = sheet
+    return sheet
+
+
+class MenuUpdateFrame(tk.Frame):
+    """Головна вкладка «Оновлення меню» — той самий прайс-лист меню, що й у налаштуваннях."""
+    def __init__(self, parent, user):
+        super().__init__(parent, bg=C['bg'])
+        self.user = user
+        _embed_menu_editor(self, user)
+
+    def _rebuild(self):
+        try: self._menu_sheet_w._load()
+        except Exception as e: log_error("MenuUpdateFrame._rebuild", e)
+
+
+class RoomPricesFrame(tk.Frame):
+    """Вкладка «Зміна цін номерів»: відмітити кілька номерів, задати ціну — змінюється всюди.
+    Ціна номера в програмі береться з його КАТЕГОРІЇ, тому нова ціна записується в категорії
+    вибраних номерів (і діє для всіх номерів цих категорій), після чого оновлюються активні броні."""
+    def __init__(self, parent, user):
+        super().__init__(parent, bg=C['bg'])
+        self.user = user
+        self._rows = []          # [{id, number, floor, cid, cat, price, wk, hourly, desc, cap}]
+        self._checked = set()    # id номерів
+        self._build()
+        self.after(60, self._load)
+
+    def _build(self):
+        bar = card(self); bar.pack(fill='x', pady=(0, 8), padx=12)
+        top = tk.Frame(bar, bg=C['card']); top.pack(fill='x', padx=14, pady=(12, 6))
+        tl = tk.Frame(top, bg=C['card']); tl.pack(side='left')
+        lbl(tl, "💲  Зміна цін номерів", 20, True).pack(anchor='w')
+        lbl(tl, "Позначте номери (клік по рядку), введіть нову ціну та натисніть «Застосувати».",
+            10, color=C['text2']).pack(anchor='w')
+        refresh_btn(top, self._load, side='right', padx=(6, 0), pady=0)
+        self._search = ent(top, "🔍 Пошук номера…", w=220)
+        self._search.pack(side='right', padx=(0, 6))
+        self._search.bind('<KeyRelease>', lambda e: self._fill())
+        self._cat_var = tk.StringVar(value="Усі категорії")
+        self._cat_cb = ttk.Combobox(top, textvariable=self._cat_var, state='readonly', width=22,
+                                    values=["Усі категорії"])
+        self._cat_cb.pack(side='right', padx=(0, 6))
+        self._cat_cb.bind('<<ComboboxSelected>>', lambda e: self._fill())
+
+        r1 = tk.Frame(bar, bg=C['card']); r1.pack(fill='x', padx=14, pady=(2, 12))
+        btn_fit(r1, "☑ Вибрати всі (у списку)", lambda: self._set_all(True), C['accent'], pad=26, size=10, height=36).pack(side='left', padx=(0, 3))
+        btn_fit(r1, "☐ Зняти вибір", lambda: self._set_all(False), C['card2'], pad=26, size=10, height=36).pack(side='left', padx=3)
+        tk.Frame(r1, bg=C['border'], width=1, height=28).pack(side='left', padx=8, pady=2)
+        lbl(r1, "Нова ціна/ніч, ₴:", 11).pack(side='left', padx=(0, 4))
+        self._price = ent(r1, "напр. 1200", w=120); self._price.pack(side='left', padx=(0, 10))
+        lbl(r1, "Ціна вихідних, ₴ (необов’язково):", 11).pack(side='left', padx=(0, 4))
+        self._wk = ent(r1, "", w=110); self._wk.pack(side='left', padx=(0, 10))
+        btn_fit(r1, "💾 Застосувати до вибраних", self._apply, C['green'], pad=26, size=10, height=36).pack(side='left', padx=3)
+        self._info = lbl(bar, "", 10, color=C['text2']); self._info.pack(anchor='w', padx=14, pady=(0, 10))
+
+        f, t = mktree(self, ('chk', 'number', 'cat', 'floor', 'price', 'wk', 'cnt'), 20,
+                      [60, 120, 260, 80, 140, 140, 120])
+        for c_, h_ in (('chk', '✔'), ('number', 'Номер'), ('cat', 'Категорія'), ('floor', 'Поверх'),
+                       ('price', 'Ціна/ніч'), ('wk', 'Ціна вихідних'), ('cnt', 'Номерів у категорії')):
+            t.heading(c_, text=h_)
+        t.configure(selectmode='none')
+        f.pack(fill='both', expand=True, padx=12, pady=(0, 12))
+        self.tree = t
+        t.bind('<Button-1>', self._on_click)
+        t.tag_configure('on', background='#1f4d2e')
+
+    def _load(self):
+        try:
+            _ensure_weekend_col()
+        except Exception:
+            pass
+        rows = []
+        try:
+            from app.utils.db import query as _q
+            try:
+                data = _q("""SELECT r.id, r.number, r.floor, r.category_id AS cid, c.name AS cat,
+                                    c.base_price AS price, c.weekend_price AS wk,
+                                    c.description AS descr, c.capacity AS cap
+                             FROM rooms r LEFT JOIN room_categories c ON c.id = r.category_id""",
+                          (), fetch='all') or []
+            except Exception:
+                data = _q("""SELECT r.id, r.number, r.floor, r.category_id AS cid, c.name AS cat,
+                                    c.base_price AS price, NULL AS wk,
+                                    c.description AS descr, c.capacity AS cap
+                             FROM rooms r LEFT JOIN room_categories c ON c.id = r.category_id""",
+                          (), fetch='all') or []
+            for d in data:
+                rows.append({'id': d['id'], 'number': str(d.get('number') or ''), 'floor': d.get('floor'),
+                             'cid': d.get('cid'), 'cat': d.get('cat') or '—',
+                             'price': float(d.get('price') or 0), 'wk': float(d.get('wk') or 0),
+                             'hourly': '[tariff:hour]' in str(d.get('descr') or ''),
+                             'desc': d.get('descr') or '', 'cap': d.get('cap') or 2})
+        except Exception as e:
+            log_error("RoomPricesFrame._load", e)
+            messagebox.showerror("Помилка", f"Не вдалось завантажити номери:\n{e}")
+        def _k(r):
+            n = r['number']
+            return (0, int(n), n) if n.isdigit() else (1, 0, n)
+        rows.sort(key=_k)
+        self._rows = rows
+        self._checked &= {r['id'] for r in rows}
+        cats = sorted({r['cat'] for r in rows})
+        self._cat_cb.configure(values=["Усі категорії"] + cats)
+        if self._cat_var.get() not in (["Усі категорії"] + cats):
+            self._cat_var.set("Усі категорії")
+        self._fill()
+
+    def _visible(self):
+        q = (self._search.get() or '').strip().lower()
+        if q.startswith('🔍'): q = ''
+        cat = self._cat_var.get()
+        out = []
+        for r in self._rows:
+            if cat != "Усі категорії" and r['cat'] != cat: continue
+            if q and q not in r['number'].lower() and q not in r['cat'].lower(): continue
+            out.append(r)
+        return out
+
+    def _fill(self):
+        cnt = {}
+        for r in self._rows: cnt[r['cid']] = cnt.get(r['cid'], 0) + 1
+        t = self.tree
+        for i in t.get_children(): t.delete(i)
+        for r in self._visible():
+            unit = '₴/год' if r['hourly'] else '₴'
+            t.insert('', 'end', iid=str(r['id']),
+                     values=('☑' if r['id'] in self._checked else '☐', r['number'], r['cat'],
+                             r['floor'] if r['floor'] is not None else '',
+                             f"{r['price']:.0f} {unit}",
+                             f"{r['wk']:.0f} ₴" if r['wk'] > 0 else '—', cnt.get(r['cid'], 0)),
+                     tags=('on',) if r['id'] in self._checked else ())
+        self._info.configure(text=f"Усього номерів: {len(self._rows)} · показано: {len(t.get_children())} · вибрано: {len(self._checked)}")
+
+    def _on_click(self, e):
+        iid = self.tree.identify_row(e.y)
+        if not iid: return 'break'
+        rid = int(iid)
+        if rid in self._checked: self._checked.discard(rid)
+        else: self._checked.add(rid)
+        on = rid in self._checked
+        self.tree.set(iid, 'chk', '☑' if on else '☐')
+        self.tree.item(iid, tags=('on',) if on else ())
+        self._info.configure(text=f"Усього номерів: {len(self._rows)} · показано: {len(self.tree.get_children())} · вибрано: {len(self._checked)}")
+        return 'break'
+
+    def _set_all(self, on):
+        ids = {r['id'] for r in self._visible()}
+        if on: self._checked |= ids
+        else: self._checked -= ids
+        self._fill()
+
+    def _apply(self):
+        if not self._checked:
+            messagebox.showwarning("", "Позначте хоча б один номер"); return
+        try:
+            price = float((self._price.get() or '').replace(',', '.').replace('₴', '').strip())
+            if price <= 0: raise ValueError
+        except ValueError:
+            messagebox.showwarning("", "Введіть нову ціну (число більше нуля)"); return
+        wk_txt = (self._wk.get() or '').replace(',', '.').replace('₴', '').strip()
+        wk = None
+        if wk_txt:
+            try:
+                wk = float(wk_txt)
+                if wk < 0: raise ValueError
+            except ValueError:
+                messagebox.showwarning("", "Ціна вихідних має бути числом"); return
+        sel = [r for r in self._rows if r['id'] in self._checked]
+        cats = {}
+        for r in sel:
+            if r['cid'] is None: continue
+            cats.setdefault(r['cid'], r)
+        if not cats:
+            messagebox.showwarning("", "У вибраних номерів не задано категорію"); return
+        total = {}
+        for r in self._rows: total[r['cid']] = total.get(r['cid'], 0) + 1
+        chosen = {}
+        for r in sel: chosen[r['cid']] = chosen.get(r['cid'], 0) + 1
+        import re as _re
+        def _newname(r):
+            # ціна в назві категорії («Стандарт 800», «Напівлюкс -1100-») змінюється разом із ціною
+            old = f"{r['price']:.0f}"
+            if r['hourly'] or not old or old == '0': return r['cat']
+            pat = r'(?<!\d)' + _re.escape(old) + r'(?!\d)'
+            if not _re.search(pat, r['cat']):
+                pat = r'(?<!\d)\d{3,5}(?!\d)'          # у назві інша (застаріла) ціна — єдине число
+                if len(_re.findall(pat, r['cat'])) != 1: return r['cat']
+            return _re.sub(pat, f"{price:.0f}", r['cat'])
+        for r in cats.values(): r['newcat'] = _newname(r)
+        lines, extra = [], False
+        for cid, r in cats.items():
+            _nn = f"  (назва: «{r['cat']}» → «{r['newcat']}»)" if r['newcat'] != r['cat'] else ""
+            lines.append(f"• {r['cat']}: {r['price']:.0f} → {price:.0f} ₴   (вибрано {chosen.get(cid,0)} з {total.get(cid,0)} номерів){_nn}")
+            if chosen.get(cid, 0) < total.get(cid, 0): extra = True
+        msg = "Змінити ціну?\n\n" + "\n".join(lines)
+        if extra:
+            msg += ("\n\nУвага: ціна в програмі задається на рівні категорії, тому вона зміниться "
+                    "для ВСІХ номерів цих категорій, а не лише вибраних.")
+        msg += "\n\nАктивні броні (заброньовані/заселені) буде перераховано за новою ціною."
+        if not messagebox.askyesno("Зміна цін", msg): return
+        try:
+            self.config(cursor='watch'); self.update_idletasks()
+            from app.modules.logic import save_category
+            from app.utils.db import query as _q
+            for cid, r in cats.items():
+                save_category({'name': r['newcat'], 'description': r['desc'],
+                               'base_price': price, 'capacity': r['cap']}, cid)
+                if (not r['hourly']) and r['price'] > 0 and abs(r['price'] - price) > 0.005:
+                    try: _record_price_change(cid, r['price'], price)
+                    except Exception as _eh: log_error("RoomPrices history", _eh)
+                if wk is not None and not r['hourly']:
+                    try:
+                        _ensure_weekend_col()
+                        _q("UPDATE room_categories SET weekend_price=%s WHERE id=%s",
+                           (wk if wk > 0 else None, cid), fetch=None)
+                    except Exception as _ew: log_error("RoomPrices weekend", _ew)
+            _invalidate_price_caches()
+            try: _invalidate_rooms_cache()
+            except Exception: pass
+            _sync_booking_prices_with_categories(force=True)
+        except Exception as e:
+            log_error("RoomPricesFrame._apply", e)
+            messagebox.showerror("Помилка збереження", str(e)); return
+        finally:
+            try: self.config(cursor='')
+            except Exception: pass
+        self._price.delete(0, 'end'); self._wk.delete(0, 'end')
+        self._checked.clear()
+        self._load()
+        messagebox.showinfo("Готово", "Ціни змінено. Вони вже діють у шахматці, бронях і рахунках.")
 
 
 _menu_window_ref = {'win': None}
