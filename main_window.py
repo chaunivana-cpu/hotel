@@ -117,7 +117,7 @@ import time as _time_mod
 import queue as _queue_mod
 import traceback as _tb_mod
 
-APP_VERSION = "1.7.3"  # Версія — змінюйте при кожному оновленні
+APP_VERSION = "1.7.4"  # Версія — змінюйте при кожному оновленні
 SYNC_INTERVAL = 60    # секунд між автосинхронізаціями
 
 # За рішенням: при збої зв'язку з сервером програма повинна показувати
@@ -26995,7 +26995,7 @@ class CashierFrame(tk.Frame):
                     self._transfer_tree.delete(*self._transfer_tree.get_children())
                     for r in _transfers:
                         t = r['created_at']
-                        ts = t.strftime('%H:%M:%S') if hasattr(t,'strftime') else str(t)[:8]
+                        ts = t.strftime('%d.%m %H:%M:%S') if hasattr(t,'strftime') else str(t)[:19]
                         self._transfer_tree.insert('', 'end', tags=('transfer',), values=(
                             ts, f"{float(r['amount']):.0f}₴", r['reason'], r['username'] or ''))
                 except Exception: pass
@@ -27556,7 +27556,7 @@ class CashierFrame(tk.Frame):
                 (current_shift_id,)) or []
             for r in tr_rows:
                 t = r['created_at']
-                ts = t.strftime('%H:%M:%S') if hasattr(t,'strftime') else str(t)[:8]
+                ts = t.strftime('%d.%m %H:%M:%S') if hasattr(t,'strftime') else str(t)[:19]
                 tt.insert('', 'end', tags=('transfer',), values=(
                     ts, f"{float(r['amount']):.0f}₴", r['reason'], r['username'] or ''))
         ff3.pack(fill='both', expand=True, padx=8, pady=(0,10))
@@ -27611,7 +27611,7 @@ class CashierFrame(tk.Frame):
                   'depret': ("🔓  Повернення залогів", '#c0392b')}
         title, accent = titles[kind]
         if kind == 'transfer':
-            cols = (('time', 'Час', 120, 'center'), ('amount', 'Сума', 140, 'e'),
+            cols = (('time', 'Дата / Час', 150, 'center'), ('amount', 'Сума', 140, 'e'),
                     ('reason', 'Призначення', 520, 'w'), ('user', 'Касир', 200, 'center'))
             src = getattr(self, '_transfer_tree', None); amt_i = 1
         else:
@@ -27630,6 +27630,7 @@ class CashierFrame(tk.Frame):
         elif kind == 'refund':
             btn(top, "↩ Повернути кошти", lambda: self._refund_dialog(), C['red'], 200, height=36).pack(side='right')
         _q = ent(top, "🔍 Пошук…", w=240); _q.pack(side='right', padx=10)
+        btn(top, "🖨 Друк", lambda: _print(), C['card2'], 120, height=36).pack(side='right', padx=(0, 4))
 
         # ── підсумки ──
         chips = tk.Frame(ov, bg=C['bg']); chips.pack(fill='x', padx=20, pady=(0, 8))
@@ -27639,6 +27640,24 @@ class CashierFrame(tk.Frame):
             l_ = lbl(f_, text_, 13, True, color); l_.pack(padx=16, pady=8)
             return l_
         c_cnt = _chip("", C['text']); c_in = _chip("", C['green']); c_out = _chip("", C['red'])
+
+        # ── фільтр за датами ──
+        flt = tk.Frame(ov, bg=C['bg']); flt.pack(fill='x', padx=20, pady=(0, 8))
+        lbl(flt, "📅 Період:", 12, True).pack(side='left', padx=(0, 8))
+        _d1 = ent(flt, "від дд.мм.рррр", w=150); _d1.pack(side='left', padx=(0, 6))
+        lbl(flt, "—", 12).pack(side='left', padx=2)
+        _d2 = ent(flt, "до дд.мм.рррр", w=150); _d2.pack(side='left', padx=(6, 10))
+        import datetime as _dtf
+        def _setd(a, b):
+            for e_, v_ in ((_d1, a), (_d2, b)):
+                e_.delete(0, 'end')
+                if v_: e_.insert(0, v_.strftime('%d.%m.%Y'))
+            _fill()
+        _tdy = _dtf.date.today()
+        btn(flt, "Сьогодні", lambda: _setd(_tdy, _tdy), C['card2'], 100, height=32).pack(side='left', padx=2)
+        btn(flt, "Вчора", lambda: _setd(_tdy - _dtf.timedelta(days=1), _tdy - _dtf.timedelta(days=1)), C['card2'], 90, height=32).pack(side='left', padx=2)
+        btn(flt, "7 днів", lambda: _setd(_tdy - _dtf.timedelta(days=6), _tdy), C['card2'], 90, height=32).pack(side='left', padx=2)
+        btn(flt, "Скинути", lambda: _setd(None, None), C['card2'], 90, height=32).pack(side='left', padx=2)
 
         # ── таблиця ──
         st = ttk.Style()
@@ -27663,10 +27682,37 @@ class CashierFrame(tk.Frame):
             try: return float(str(v).replace('₴', '').replace('+', '').replace(' ', '').replace(',', '.'))
             except Exception: return 0.0
 
+        import re as _rdf
+        _vis = []; _tot = [0.0, 0.0]
+
+        def _pd(txt):
+            t_ = (txt or '').strip()
+            m = _rdf.match(r'^(\d{1,2})[.\-/](\d{1,2})(?:[.\-/](\d{2,4}))?$', t_)
+            if not m: return None
+            d_, mo_, y_ = int(m.group(1)), int(m.group(2)), m.group(3)
+            try:
+                y_ = (int(y_) + (2000 if len(y_) == 2 else 0)) if y_ else _dtf.date.today().year
+                return _dtf.date(y_, mo_, d_)
+            except Exception:
+                return None
+
+        def _row_date(v0):
+            m = _rdf.match(r'^(\d{2})\.(\d{2})', str(v0))
+            if not m: return None
+            try:
+                dt_ = _dtf.date(_dtf.date.today().year, int(m.group(2)), int(m.group(1)))
+                if dt_ > _dtf.date.today() + _dtf.timedelta(days=1):
+                    dt_ = dt_.replace(year=dt_.year - 1)
+                return dt_
+            except Exception:
+                return None
+
         def _fill(*_):
             q = (_q.get() or '').strip().lower()
+            d1, d2 = _pd(_d1.get()), _pd(_d2.get())
             for i in tv.get_children(): tv.delete(i)
             n = 0; tot_in = 0.0; tot_out = 0.0
+            _vis.clear()
             rows = []
             if src is not None:
                 for iid in src.get_children():
@@ -27677,14 +27723,19 @@ class CashierFrame(tk.Frame):
                     if a >= 0: continue
                     _is_dep = 'залог' in str(vals[5] if len(vals) > 5 else '').lower()
                     if (kind == 'refund') == _is_dep: continue     # залоги — окремо від повернення коштів
+                if d1 or d2:
+                    rd = _row_date(vals[0])
+                    if rd is None or (d1 and rd < d1) or (d2 and rd > d2): continue
                 if q and q not in " ".join(str(x) for x in vals).lower(): continue
                 tag_zebra = 'even' if n % 2 else 'odd'
                 if kind == 'transfer': tags = (tag_zebra, 'transfer')
                 else: tags = (tag_zebra, 'neg' if a < 0 else ('pos' if a > 0 else ''))
                 tv.insert('', 'end', values=vals, tags=tags)
+                _vis.append(vals)
                 n += 1
                 if a >= 0: tot_in += a
                 else: tot_out += -a
+            _tot[0], _tot[1] = tot_in, tot_out
             if kind == 'transfer':
                 c_cnt.configure(text=f"Записів: {n}"); c_in.configure(text=f"Переміщено: {tot_in:.0f}₴"); c_out.configure(text="")
             elif kind == 'refund':
@@ -27694,6 +27745,29 @@ class CashierFrame(tk.Frame):
             else:
                 c_cnt.configure(text=f"Операцій: {n}"); c_in.configure(text=f"Надходження: +{tot_in:.0f}₴")
                 c_out.configure(text=f"Повернення: −{tot_out:.0f}₴")
+
+        def _print():
+            try:
+                if not _vis:
+                    messagebox.showinfo("Друк", "Немає рядків для друку"); return
+                d1, d2 = _pd(_d1.get()), _pd(_d2.get())
+                per = ("Період: " + (d1.strftime('%d.%m.%Y') if d1 else "…") + " — " + (d2.strftime('%d.%m.%Y') if d2 else "…")) if (d1 or d2) else "За поточну зміну"
+                import datetime as _dpn
+                sub = f"{per}  ·  Сформовано {_dpn.datetime.now().strftime('%d.%m.%Y %H:%M')}  ·  {(getattr(self, 'user', None) or {}).get('username', '')}"
+                hd = [c[1] for c in cols]
+                rws = [[str(x) for x in v] for v in _vis]
+                tr = [''] * len(cols)
+                tr[0] = f"Разом: {len(_vis)}"
+                if kind == 'transfer': tr[amt_i] = f"{_tot[0]:.0f}₴"
+                elif kind in ('refund', 'depret'): tr[amt_i] = f"-{_tot[1]:.0f}₴"
+                else: tr[amt_i] = f"+{_tot[0]:.0f} / -{_tot[1]:.0f}₴"
+                _open_report_print(title.replace('↩', '').replace('💸', '').replace('📋', '').replace('🔓', '').strip(),
+                                   sub, hd, rws, tr, landscape=False)
+            except Exception as e:
+                log_error("cash table print", e)
+                messagebox.showerror("Помилка друку", str(e))
+
+        _d1.bind('<KeyRelease>', _fill); _d2.bind('<KeyRelease>', _fill)
         _q.bind('<KeyRelease>', _fill)
         _fill()
         # якщо дані змінились (нове повернення / переміщення) — оновити таблицю, поки вона відкрита
