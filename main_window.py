@@ -117,7 +117,7 @@ import time as _time_mod
 import queue as _queue_mod
 import traceback as _tb_mod
 
-APP_VERSION = "1.7.2"  # Версія — змінюйте при кожному оновленні
+APP_VERSION = "1.7.3"  # Версія — змінюйте при кожному оновленні
 SYNC_INTERVAL = 60    # секунд між автосинхронізаціями
 
 # За рішенням: при збої зв'язку з сервером програма повинна показувати
@@ -27446,8 +27446,9 @@ class CashierFrame(tk.Frame):
         _tabs = tk.Frame(self, bg=C['bg']); _tabs.pack(fill='x', padx=20, pady=(0, 8))
         for _txt, _kind, _clr in (("📋  Транзакції зміни", 'tx', C['accent']),
                                   ("💸  Переміщення коштів", 'transfer', '#e67e22'),
-                                  ("↩  Повернення коштів", 'refund', C['red'])):
-            btn(_tabs, _txt, lambda k=_kind: self._open_cash_table(k), _clr, 230, height=38).pack(side='left', padx=(0, 8))
+                                  ("↩  Повернення коштів", 'refund', C['red']),
+                                  ("🔓  Повернення залогів", 'depret', '#c0392b')):
+            btn(_tabs, _txt, lambda k=_kind: self._open_cash_table(k), _clr, 220, height=38).pack(side='left', padx=(0, 8))
 
         # ── Блок "Готівка в касі" зверху ──
         _cash_color = C['green'] if _real_cash >= 0 else C['red']
@@ -27606,7 +27607,8 @@ class CashierFrame(tk.Frame):
         self._cash_ov = ov
         titles = {'tx': ("📋  Транзакції зміни", C['accent']),
                   'transfer': ("💸  Переміщення коштів", '#e67e22'),
-                  'refund': ("↩  Повернення коштів", C['red'])}
+                  'refund': ("↩  Повернення коштів", C['red']),
+                  'depret': ("🔓  Повернення залогів", '#c0392b')}
         title, accent = titles[kind]
         if kind == 'transfer':
             cols = (('time', 'Час', 120, 'center'), ('amount', 'Сума', 140, 'e'),
@@ -27671,7 +27673,10 @@ class CashierFrame(tk.Frame):
                     rows.append(tuple(src.item(iid, 'values')))
             for vals in rows:
                 a = _num(vals[amt_i]) if len(vals) > amt_i else 0.0
-                if kind == 'refund' and a >= 0: continue
+                if kind in ('refund', 'depret'):
+                    if a >= 0: continue
+                    _is_dep = 'залог' in str(vals[5] if len(vals) > 5 else '').lower()
+                    if (kind == 'refund') == _is_dep: continue     # залоги — окремо від повернення коштів
                 if q and q not in " ".join(str(x) for x in vals).lower(): continue
                 tag_zebra = 'even' if n % 2 else 'odd'
                 if kind == 'transfer': tags = (tag_zebra, 'transfer')
@@ -27684,6 +27689,8 @@ class CashierFrame(tk.Frame):
                 c_cnt.configure(text=f"Записів: {n}"); c_in.configure(text=f"Переміщено: {tot_in:.0f}₴"); c_out.configure(text="")
             elif kind == 'refund':
                 c_cnt.configure(text=f"Повернень: {n}"); c_in.configure(text=""); c_out.configure(text=f"Повернено: {tot_out:.0f}₴")
+            elif kind == 'depret':
+                c_cnt.configure(text=f"Повернень залогів: {n}"); c_in.configure(text=""); c_out.configure(text=f"Повернено залогів: {tot_out:.0f}₴")
             else:
                 c_cnt.configure(text=f"Операцій: {n}"); c_in.configure(text=f"Надходження: +{tot_in:.0f}₴")
                 c_out.configure(text=f"Повернення: −{tot_out:.0f}₴")
