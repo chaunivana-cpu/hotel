@@ -117,7 +117,7 @@ import time as _time_mod
 import queue as _queue_mod
 import traceback as _tb_mod
 
-APP_VERSION = "1.7.5"  # Версія — змінюйте при кожному оновленні
+APP_VERSION = "1.7.7"  # Версія — змінюйте при кожному оновленні
 SYNC_INTERVAL = 60    # секунд між автосинхронізаціями
 
 # За рішенням: при збої зв'язку з сервером програма повинна показувати
@@ -27661,20 +27661,28 @@ class CashierFrame(tk.Frame):
         # ── фільтр за датами ──
         flt = tk.Frame(ov, bg=C['bg']); flt.pack(fill='x', padx=20, pady=(0, 8))
         lbl(flt, "📅 Період:", 12, True).pack(side='left', padx=(0, 8))
-        _d1 = ent(flt, "від дд.мм.рррр", w=150); _d1.pack(side='left', padx=(0, 6))
+        _d1 = ent(flt, "від дд.мм.рррр", w=140); _d1.pack(side='left', padx=(0, 2))
+        btn(flt, "📅", lambda: _cal_pick(_d1), C['accent'], 42, height=32).pack(side='left', padx=(0, 6))
         lbl(flt, "—", 12).pack(side='left', padx=2)
-        _d2 = ent(flt, "до дд.мм.рррр", w=150); _d2.pack(side='left', padx=(6, 10))
+        _d2 = ent(flt, "до дд.мм.рррр", w=140); _d2.pack(side='left', padx=(6, 2))
+        btn(flt, "📅", lambda: _cal_pick(_d2), C['accent'], 42, height=32).pack(side='left', padx=(0, 10))
+        btn(flt, "▶ Сформувати", lambda: _form(), C['green'], 150, height=32).pack(side='left', padx=(0, 10))
         import datetime as _dtf
         def _setd(a, b):
             for e_, v_ in ((_d1, a), (_d2, b)):
                 e_.delete(0, 'end')
                 if v_: e_.insert(0, v_.strftime('%d.%m.%Y'))
-            _fill()
+            _form()
         _tdy = _dtf.date.today()
+        def _cal_pick(entry):
+            def _cb(d):
+                entry.delete(0, 'end'); entry.insert(0, d.strftime('%d.%m.%Y'))
+            _pick_date_popup(entry, _pd(entry.get()) or _tdy, _cb)
         btn(flt, "Сьогодні", lambda: _setd(_tdy, _tdy), C['card2'], 100, height=32).pack(side='left', padx=2)
         btn(flt, "Вчора", lambda: _setd(_tdy - _dtf.timedelta(days=1), _tdy - _dtf.timedelta(days=1)), C['card2'], 90, height=32).pack(side='left', padx=2)
         btn(flt, "7 днів", lambda: _setd(_tdy - _dtf.timedelta(days=6), _tdy), C['card2'], 90, height=32).pack(side='left', padx=2)
         btn(flt, "Скинути", lambda: _setd(None, None), C['card2'], 90, height=32).pack(side='left', padx=2)
+        _plbl = lbl(flt, "Показано: поточна зміна", 11, color=C['text2']); _plbl.pack(side='left', padx=14)
 
         # ── таблиця ──
         st = ttk.Style()
@@ -27700,7 +27708,7 @@ class CashierFrame(tk.Frame):
             except Exception: return 0.0
 
         import re as _rdf
-        _vis = []; _tot = [0.0, 0.0]
+        _vis = []; _tot = [0.0, 0.0]; _period = {'rows': None, 'label': ''}
 
         def _pd(txt):
             t_ = (txt or '').strip()
@@ -27731,7 +27739,9 @@ class CashierFrame(tk.Frame):
             n = 0; tot_in = 0.0; tot_out = 0.0
             _vis.clear()
             rows = []
-            if src is not None:
+            if _period['rows'] is not None:
+                rows = list(_period['rows'])
+            elif src is not None:
                 for iid in src.get_children():
                     rows.append(tuple(src.item(iid, 'values')))
             for vals in rows:
@@ -27740,7 +27750,7 @@ class CashierFrame(tk.Frame):
                     if a >= 0: continue
                     _is_dep = 'залог' in str(vals[5] if len(vals) > 5 else '').lower()
                     if (kind == 'refund') == _is_dep: continue     # залоги — окремо від повернення коштів
-                if d1 or d2:
+                if (d1 or d2) and _period['rows'] is None:
                     rd = _row_date(vals[0])
                     if rd is None or (d1 and rd < d1) or (d2 and rd > d2): continue
                 if q and q not in " ".join(str(x) for x in vals).lower(): continue
@@ -27768,7 +27778,7 @@ class CashierFrame(tk.Frame):
                 if not _vis:
                     messagebox.showinfo("Друк", "Немає рядків для друку"); return
                 d1, d2 = _pd(_d1.get()), _pd(_d2.get())
-                per = ("Період: " + (d1.strftime('%d.%m.%Y') if d1 else "…") + " — " + (d2.strftime('%d.%m.%Y') if d2 else "…")) if (d1 or d2) else "За поточну зміну"
+                per = ("Період: " + (d1.strftime('%d.%m.%Y') if d1 else "…") + " — " + (d2.strftime('%d.%m.%Y') if d2 else "…")) if _period['rows'] is not None else "За поточну зміну"
                 import datetime as _dpn
                 sub = f"{per}  ·  Сформовано {_dpn.datetime.now().strftime('%d.%m.%Y %H:%M')}  ·  {(getattr(self, 'user', None) or {}).get('username', '')}"
                 hd = [c[1] for c in cols]
@@ -27784,7 +27794,84 @@ class CashierFrame(tk.Frame):
                 log_error("cash table print", e)
                 messagebox.showerror("Помилка друку", str(e))
 
-        _d1.bind('<KeyRelease>', _fill); _d2.bind('<KeyRelease>', _fill)
+        _d1.bind('<Return>', lambda e: _form()); _d2.bind('<Return>', lambda e: _form())
+
+        def _load_period(a, b):
+            """Рядки за період із БД (усі зміни), у тому ж вигляді, що й у таблицях поточної зміни."""
+            from app.utils.db import query as _qp
+            if kind == 'transfer':
+                data = _qp("""SELECT created_at, amount, reason, username FROM cash_transfers
+                              WHERE created_at::date BETWEEN %s AND %s ORDER BY created_at DESC""",
+                           (a, b), fetch='all') or []
+                out = []
+                for r in data:
+                    t = r['created_at']
+                    ts = t.strftime('%d.%m.%Y %H:%M:%S') if hasattr(t, 'strftime') else str(t)[:19]
+                    out.append((ts, f"{float(r['amount'] or 0):.0f}₴", r.get('reason') or '', r.get('username') or ''))
+                return out
+            _KY = "AT TIME ZONE 'UTC' AT TIME ZONE 'Europe/Kyiv'"
+            data = _qp(f"""
+                SELECT p.amount, p.method, p.note, p.created_at {_KY} AS cat,
+                       COALESCE(g.name, '—') AS guest_name, COALESCE(r.number, '—') AS room_number
+                FROM payments p
+                LEFT JOIN bookings b ON p.booking_id=b.id
+                LEFT JOIN guests g ON b.guest_id=g.id
+                LEFT JOIN rooms r ON b.room_id=r.id
+                WHERE (p.created_at {_KY})::date BETWEEN %s AND %s
+                UNION ALL
+                SELECT ro.total, 'cash', CONCAT('Ресторан #', ro.id::text), ro.created_at {_KY},
+                       'Ресторан', '—'
+                FROM restaurant_orders ro
+                WHERE ro.status = 'closed' AND ro.total > 0
+                  AND (ro.created_at {_KY})::date BETWEEN %s AND %s
+                UNION ALL
+                SELECT so.total, 'cash', CONCAT('Послуга: ', COALESCE(sv.name, so.note, '?')),
+                       so.created_at {_KY}, COALESCE(g2.name, b2.guest_name, '—'), COALESCE(r2.number, '—')
+                FROM service_orders so
+                LEFT JOIN bookings b2 ON so.booking_id=b2.id
+                LEFT JOIN guests g2 ON b2.guest_id=g2.id
+                LEFT JOIN rooms r2 ON so.room_id=r2.id
+                LEFT JOIN services sv ON so.service_id=sv.id
+                WHERE so.total > 0 AND so.note NOT LIKE 'deposit%%' AND so.note NOT LIKE 'fine%%'
+                  AND (so.created_at {_KY})::date BETWEEN %s AND %s
+                ORDER BY cat DESC""", (a, b, a, b, a, b), fetch='all') or []
+            MU = {'cash': 'готівка', 'card': 'картка', 'transfer': 'переказ', 'online': 'онлайн'}
+            out = []
+            for r in data:
+                t = r['cat']
+                ts = t.strftime('%d.%m.%Y %H:%M:%S') if hasattr(t, 'strftime') else str(t)[:19]
+                amt = float(r['amount'] or 0)
+                out.append((ts, r.get('room_number') or '—', r.get('guest_name') or '', f"{amt:+.0f}₴",
+                            MU.get(r.get('method'), r.get('method') or ''), r.get('note') or ''))
+            return out
+
+        def _form(*_):
+            d1, d2 = _pd(_d1.get()), _pd(_d2.get())
+            if not (d1 or d2):
+                _period['rows'] = None; _period['label'] = ''
+                _plbl.configure(text="Показано: поточна зміна", text_color=C['text2']); _fill(); return
+            if d1 and d2 and d1 > d2: d1, d2 = d2, d1
+            a_ = d1 or _dtf.date(2000, 1, 1); b_ = d2 or _dtf.date.today()
+            _plbl.configure(text="⏳ Формую звіт…", text_color=C['yellow'])
+            import threading as _thc
+            def work():
+                err = None; rows_ = None
+                try: rows_ = _load_period(a_, b_)
+                except Exception as e: err = e
+                def done():
+                    try:
+                        if not ov.winfo_exists(): return
+                    except Exception: return
+                    if err:
+                        log_error("cash table period", err)
+                        _plbl.configure(text=f"❌ {str(err)[:80]}", text_color=C['red']); return
+                    _period['rows'] = rows_
+                    _plbl.configure(text=f"Показано за період {a_.strftime('%d.%m.%Y')} — {b_.strftime('%d.%m.%Y')}",
+                                    text_color=C['green'])
+                    _fill()
+                try: ov.after(0, done)
+                except Exception: pass
+            _thc.Thread(target=work, daemon=True).start()
         _q.bind('<KeyRelease>', _fill)
         _fill()
         # якщо дані змінились (нове повернення / переміщення) — оновити таблицю, поки вона відкрита
@@ -27794,7 +27881,7 @@ class CashierFrame(tk.Frame):
             except Exception: return
             try:
                 sig = (len(src.get_children()) if src is not None else 0)
-                if prev[0] is not None and sig != prev[0]: _fill()
+                if prev[0] is not None and sig != prev[0] and _period['rows'] is None: _fill()
                 prev[0] = sig
             except Exception: pass
             ov.after(1500, _watch)
