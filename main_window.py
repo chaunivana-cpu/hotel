@@ -117,7 +117,7 @@ import time as _time_mod
 import queue as _queue_mod
 import traceback as _tb_mod
 
-APP_VERSION = "1.3.0"  # Версія — змінюйте при кожному оновленні
+APP_VERSION = "1.4.0"  # Версія — змінюйте при кожному оновленні
 SYNC_INTERVAL = 60    # секунд між автосинхронізаціями
 
 # За рішенням: при збої зв'язку з сервером програма повинна показувати
@@ -7812,6 +7812,38 @@ def _upd_db_publish(raw, author=''):
     return ver
 
 
+def _db_last_change(backend):
+    """Час останньої зміни даних у БД вказаного сервера ('main' / 'cloud'): максимум з міток
+    часу основних таблиць. None — якщо сервер недоступний або міток немає."""
+    from app.utils.db import get_conn as _gc
+    cands = [('bookings', 'created_at'), ('bookings', 'updated_at'), ('bookings', 'check_in'),
+             ('payments', 'created_at'), ('payments', 'paid_at'), ('service_orders', 'created_at'),
+             ('restaurant_orders', 'created_at'), ('room_fines', 'created_at'),
+             ('cash_transfers', 'created_at'), ('shifts', 'opened_at'), ('shifts', 'closed_at'),
+             ('guests', 'created_at'), ('cleaning_log', 'created_at')]
+    best = None
+    with _gc(force_backend=backend) as conn:
+        for t, c in cands:
+            try:
+                with conn.cursor() as cur:
+                    cur.execute(f"SELECT MAX({c}) FROM {t} WHERE {c} <= now() + interval '1 day'")
+                    row = cur.fetchone()
+                v = list(row.values())[0] if isinstance(row, dict) else row[0]
+            except Exception:
+                try: conn.rollback()
+                except Exception: pass
+                continue
+            if v is None: continue
+            try:
+                import datetime as _d
+                if not isinstance(v, _d.datetime): v = _d.datetime.combine(v, _d.time())
+                if v.tzinfo: v = v.astimezone().replace(tzinfo=None)
+            except Exception:
+                continue
+            if best is None or v > best: best = v
+    return best
+
+
 def _relogin(root_win):
     """Закрити поточну сесію і показати вікно авторизації."""
     try:
@@ -12897,6 +12929,17 @@ class HotelApp(ctk.CTk):
                         has_update = True
                         update_info = f"{cur_size//1024} КБ → {remote_size//1024} КБ"
 
+                # Версії порівнюємо за APP_VERSION (читаємо з усього файла, а не лише з перших 4 КБ);
+                # старіша версія на сервері — це НЕ оновлення (захист від відкату).
+                try:
+                    if sm_size:
+                        remote_ver = _upd_parse_version(raw) or remote_ver
+                        cur_ver = APP_VERSION
+                        if remote_ver:
+                            has_update = _app_ver_tuple(remote_ver) > _app_ver_tuple(cur_ver)
+                            update_info = f"v{cur_ver} → v{remote_ver}" if has_update else ""
+                except Exception:
+                    pass
                 if has_update:
                     # Перевіряємо чи не відкладено ("Пізніше")
                     try:
@@ -12978,6 +13021,14 @@ class HotelApp(ctk.CTk):
                     _on_cloud = get_backend_status().get('backend') == 'cloud'
                 except Exception:
                     _on_cloud = False
+            if online:
+                try:
+                    import time as _tmo
+                    if _tmo.time() - getattr(self, '_last_main_ok_saved', 0) > 60:
+                        self._last_main_ok_saved = _tmo.time()
+                        _save_app_settings({'last_main_ok': _tmo.time()})
+                except Exception:
+                    pass
             if online and pending == 0:
                 self._sync_dot.configure(text_color=C['green'])
                 self._sync_lbl.configure(text=" ☁ Синхронізовано", text_color=C['text2'])
@@ -15642,6 +15693,22 @@ class DashboardFrame(tk.Frame):
         remote_ver = res.get('remote_version')
         local_ver = res.get('local_version', globals().get('APP_VERSION', ''))
         size_only = res.get('size_only', False)
+
+        # ── Автоматичне оновлення: вища версія → відлік → вікно прогресу → перезапуск ──
+        try:
+            import time as _tab
+            _st = _load_app_settings() or {}
+            if (remote_ver and not size_only and _st.get('auto_update', True)
+                    and float(_st.get('upd_snoozed_until', 0) or 0) < _tab.time()
+                    and _st.get('auto_update_last_size') != len(data)):
+                try: compile(data, 'main_window.py', 'exec'); _ok = len(data) > 100000
+                except Exception: _ok = False
+                if _ok:
+                    self.winfo_toplevel()._auto_update_countdown(
+                        data, f"v{local_ver} → v{remote_ver}", len(data))
+                    return
+        except Exception as _eab:
+            log_error("auto update (dashboard)", _eab)
 
         # Для надійного режиму з APP_VERSION: не показуємо ту саму версію,
         # яку користувач уже закрив. Для старого size-only режиму version=None,
@@ -41773,15 +41840,26 @@ class SettingsFrame(tk.Frame):
                 return
         except Exception:
             return
+        _last_sync_txt = ''
         try:
             from app.utils.db import get_cloud_sync_status as _get_cloud_sync_status
             _cs = _get_cloud_sync_status()
+            _last_sync_txt = str((_cs or {}).get('last_sync') or '')
             if _cs and _cs.get('last_sync'):
                 _cs_res = _cs.get('result') or {}
+                _stopped = False
+                try:
+                    from app.utils.db import get_backend_status as _gbs_c
+                    _stopped = _gbs_c().get('backend') != 'main'
+                except Exception:
+                    pass
                 self.cloud_info.configure(
                     text=f"🕒 Востаннє оновлено в хмарі: {_cs['last_sync']}  ("
-                         + ", ".join(f"{k}={v}" for k, v in _cs_res.items()) + ")",
-                    text_color=C['text2'])
+                         + ", ".join(f"{k}={v}" for k, v in _cs_res.items()) + ")"
+                         + ("\n⚠ Оновлення хмари зупинено: основний сервер недоступний, "
+                            "а хмара наповнюється саме з нього. Відновіть зв'язок з основним сервером."
+                            if _stopped else ""),
+                    text_color=C['yellow'] if _stopped else C['text2'])
             else:
                 self.cloud_info.configure(
                     text="🕒 Ще не було синхронізації довідників у хмару",
@@ -41791,10 +41869,39 @@ class SettingsFrame(tk.Frame):
         try:
             from app.utils.db import get_backend_status as _get_backend_status
             _bst = _get_backend_status()
+            import datetime as _dtl, time as _tfr, threading as _thf
+            _fr = getattr(self, '_fresh', None)
+            if _fr is None: _fr = self._fresh = {'ts': 0.0, 'cloud': None, 'main': None, 'main_ok': None}
+            if _tfr.time() - _fr['ts'] > 25:
+                _fr['ts'] = _tfr.time()
+                def _bgf():
+                    for _b in ('cloud', 'main'):
+                        try: _fr[_b] = _db_last_change(_b)
+                        except Exception: _fr[_b] = None
+                        _fr[_b + '_ok'] = _fr[_b] is not None
+                    try: self.after(0, self._refresh_cloud_status_labels)
+                    except Exception: pass
+                _thf.Thread(target=_bgf, daemon=True).start()
+            _fmt = lambda d: d.strftime('%d.%m.%Y %H:%M:%S') if d else None
+            _cd = "перевіряю…" if 'cloud_ok' not in _fr else (_fmt(_fr.get('cloud')) or "немає даних")
+            _cloud_dt = _cd + (f"  (синхронізація з основного: {_last_sync_txt})" if _last_sync_txt else "")
+            _main_fresh = _fmt(_fr.get('main'))
+            _main_ok = (_load_app_settings() or {}).get('last_main_ok')
+            try: _main_dt = _dtl.datetime.fromtimestamp(float(_main_ok)).strftime('%d.%m.%Y %H:%M:%S') if _main_ok else "невідомо"
+            except Exception: _main_dt = "невідомо"
             if _bst.get('backend') == 'main':
-                self.cloud_backend_lbl.configure(text="🟢 Зараз працює: основний сервер", text_color=C['green'])
+                self.cloud_backend_lbl.configure(
+                    text="🟢 Зараз працює: основний сервер\n"
+                         f"🖥 Основний сервер: останні зміни даних {_main_fresh or 'немає даних'}\n"
+                         f"☁ Хмара: останні зміни даних {_cloud_dt}",
+                    text_color=C['green'], justify='left')
             else:
-                self.cloud_backend_lbl.configure(text="🟠 Зараз працює: ХМАРА (основний недоступний)", text_color=C['yellow'])
+                self.cloud_backend_lbl.configure(
+                    text="🟠 Зараз працює: ХМАРА (основний недоступний)\n"
+                         f"☁ Хмара: останні зміни даних {_cloud_dt}\n"
+                         f"🖥 Основний сервер: " + (f"останні зміни даних {_main_fresh}" if _main_fresh
+                                                    else f"недоступний, останній зв'язок {_main_dt}"),
+                    text_color=C['yellow'], justify='left')
         except Exception:
             pass
         try:
