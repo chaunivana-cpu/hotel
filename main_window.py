@@ -13563,6 +13563,7 @@ class HotelApp(ctk.CTk):
         self._populate_nav()
         self._hnav.bind('<Configure>', lambda e: self._hnav.after(40, self._wrap_hnav))
         self._hnav.bind('<<NavRewrap>>', lambda e: self._hnav.after(40, self._wrap_hnav))
+        self.bind_all('<F5>', self._refresh_current)
         self.after(100, self._wrap_hnav)
         self.after(500, self._wrap_hnav)
 
@@ -14522,6 +14523,43 @@ class HotelApp(ctk.CTk):
         _b("✕", self._child_close, '#c0392b')
         return f
 
+    def _refresh_current(self, event=None):
+        """«Оновити» для відкритої вкладки (кнопка у заголовку вікна та F5): скидає кеші, перечитує
+        дані з БД; якщо вкладка не вміє оновлюватись сама — перебудовує її заново."""
+        key = getattr(self, 'active', None)
+        if not key: return
+        lab = getattr(self, '_fs_refresh_lbl', None)
+        try:
+            if lab is not None: lab.configure(text="⟳ Оновлення…")
+        except Exception: pass
+        try:
+            try: _invalidate_rooms_cache()
+            except Exception: pass
+            try: _invalidate_price_caches()
+            except Exception: pass
+            frame = self._frame_cache.get(key)
+            done = False
+            if frame is not None and frame.winfo_exists():
+                try: frame._loading_in_progress = False       # «завис» прапорець завантаження не блокує ручне оновлення
+                except Exception: pass
+                for name in ('_load_data_async', '_rebuild', '_load', '_refresh', 'refresh'):
+                    fn = getattr(frame, name, None)
+                    if callable(fn):
+                        fn(); done = True; break
+            if not done:
+                # немає методу оновлення — перебудовуємо вкладку з нуля
+                if frame is not None:
+                    try: frame.destroy()
+                    except Exception: pass
+                    self._frame_cache.pop(key, None)
+                self._show(key)
+        except Exception as e:
+            log_error(f"_refresh_current({key})", e)
+        try:
+            if lab is not None: self.after(700, lambda: lab.configure(text="⟳ Оновити"))
+        except Exception: pass
+        return 'break'
+
     def _build_theme_strip(self, parent):
         self._theme_deco = _theme_strip(parent, self._topbar)
 
@@ -14610,6 +14648,13 @@ class HotelApp(ctk.CTk):
         self._fs_title.pack(side='left', padx=(12, 0), pady=0)
         ctr = self._make_win_ctrls(bar, C['card2'])
         ctr.pack(side='right', padx=(0, 6), pady=1)
+        _rf = tk.Label(bar, text="⟳ Оновити", font=('Segoe UI', 9, 'bold'), bg=C['card2'], fg=C['text'],
+                       cursor='hand2', padx=10)
+        _rf.pack(side='right', padx=(0, 8))
+        _rf.bind('<Button-1>', lambda e: self._refresh_current())
+        _rf.bind('<Enter>', lambda e: _rf.configure(fg=C['accent']))
+        _rf.bind('<Leave>', lambda e: _rf.configure(fg=C['text']))
+        self._fs_refresh_lbl = _rf
         self._fsbar = bar
 
     def _apply_fullscreen_mode(self, key):
@@ -20905,6 +20950,7 @@ class ChessFrame(tk.Frame):
             width=190, fg_color=C['card2'], button_color=C['accent'],
             command=self._on_room_type_filter_change)
         self.room_type_menu.pack(side='left', pady=8)
+        refresh_btn(tb, lambda: self.after(0, self._load_data_async), size=40, side='right', padx=8, pady=6)
         self.tb = tb
 
     def _on_room_type_filter_change(self, value):
