@@ -117,7 +117,7 @@ import time as _time_mod
 import queue as _queue_mod
 import traceback as _tb_mod
 
-APP_VERSION = "1.7.4"  # Версія — змінюйте при кожному оновленні
+APP_VERSION = "1.7.5"  # Версія — змінюйте при кожному оновленні
 SYNC_INTERVAL = 60    # секунд між автосинхронізаціями
 
 # За рішенням: при збої зв'язку з сервером програма повинна показувати
@@ -13592,6 +13592,8 @@ class HotelApp(ctk.CTk):
         self._hnav_close_visible = False
         self._hnav_close_btn = btn_fit(self._hnav, "☀ Закрити зміну ▾", self._close_shift_menu, C['red'])
         self._close_shift_btn = self._hnav_close_btn      # позиція меню й анімація сонечка
+        self._hnav_open_visible = False
+        self._hnav_open_btn = btn_fit(self._hnav, "☀ Відкрити зміну", self._open_shift_from_menu, C['green'])
         self._build_statusbar(right_wrap)
         # Годинник + користувач — праворуч у рядку меню (замість лівої колонки)
         self._hnav_info = tk.Frame(self._hnav, bg=C['card'])
@@ -14020,6 +14022,9 @@ class HotelApp(ctk.CTk):
             _close_vis = bool(getattr(self, '_hnav_close_visible', False))
             if _close_vis:
                 _items.append(self._hnav_close_btn)
+            _open_vis = bool(getattr(self, '_hnav_open_visible', False))
+            if _open_vis:
+                _items.append(self._hnav_open_btn)
             _layout = []
             for b in _items:
                 w = b.winfo_reqwidth(); bh = b.winfo_reqheight()
@@ -14031,12 +14036,15 @@ class HotelApp(ctk.CTk):
             total = y + row_h + 3
             try: total = max(total, self._hnav_info.winfo_reqheight() + 6)
             except Exception: pass
-            _sig = (tuple((id(b), bx, by) for b, bx, by in _layout), avail, total, _close_vis)
+            _sig = (tuple((id(b), bx, by) for b, bx, by in _layout), avail, total, _close_vis, _open_vis)
             if _sig == getattr(self, '_hnav_sig', None):
                 return          # розкладка не змінилась — віджети не чіпаємо (без миготіння)
             self._hnav_sig = _sig
             if not _close_vis:
                 try: self._hnav_close_btn.place_forget()
+                except Exception: pass
+            if not _open_vis:
+                try: self._hnav_open_btn.place_forget()
                 except Exception: pass
             for b, bx, by in _layout:
                 b.place(x=bx, y=by)
@@ -14045,6 +14053,16 @@ class HotelApp(ctk.CTk):
         except Exception as _e:
             try: log_error("_wrap_hnav", _e)
             except Exception: pass
+
+    def _open_shift_from_menu(self):
+        """«☀ Відкрити зміну» з рядка меню — та сама дія, що була на Дашборді."""
+        try:
+            fr = self._frame_cache.get('dashboard')
+            if fr is None:
+                self._show('dashboard'); fr = self._frame_cache.get('dashboard')
+            if fr is not None: fr._open_shift_click()
+        except Exception as e:
+            log_error("_open_shift_from_menu", e)
 
     def _rebuild_sidebar(self):
         """Викликається з Налаштування → Ліва панель після збереження змін.
@@ -15382,10 +15400,9 @@ class DashboardFrame(tk.Frame):
     def _set_shift_buttons(self, has_shift):
         try:
             self._open_shift_btn.pack_forget(); self._close_shift_btn_d.pack_forget()
-            if not has_shift:
-                self._open_shift_btn.pack(side='left', padx=(14, 0))
             _app = self.winfo_toplevel()
-            _app._hnav_close_visible = bool(has_shift)      # кнопка «Закрити зміну» — у рядку меню
+            _app._hnav_close_visible = bool(has_shift)      # «Закрити зміну» — у рядку меню
+            _app._hnav_open_visible = not has_shift         # «Відкрити зміну» — там само, коли зміни немає
             _app._wrap_hnav()
         except Exception: pass
 
