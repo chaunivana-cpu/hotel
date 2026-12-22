@@ -117,7 +117,7 @@ import time as _time_mod
 import queue as _queue_mod
 import traceback as _tb_mod
 
-APP_VERSION = "1.4.0"  # Версія — змінюйте при кожному оновленні
+APP_VERSION = "1.7.2"  # Версія — змінюйте при кожному оновленні
 SYNC_INTERVAL = 60    # секунд між автосинхронізаціями
 
 # За рішенням: при збої зв'язку з сервером програма повинна показувати
@@ -2044,7 +2044,7 @@ def _upd_check_available(timeout=15):
     except Exception as e:
         return {'available': False, 'data': None, 'error': str(e)}
 
-def _upd_apply(data, parent=None):
+def _upd_apply(data, parent=None, confirm=True):
     """Записує щойно завантажений вміст main_window.py в усі цільові шляхи й
     перезапускає програму. Викликати лише з головного потоку (є діалог
     підтвердження). Спільна для вкладки «Оновлення» і банера на дашборді."""
@@ -2058,7 +2058,7 @@ def _upd_apply(data, parent=None):
     msg = ("Встановити нову версію програми?\n\n"
            f"Куди:\n{targets_str}\n\n"
            "Файл буде замінено і програма перезапуститься автоматично.")
-    if not messagebox.askyesno("🔄 Оновлення", msg, parent=parent):
+    if confirm and not messagebox.askyesno("🔄 Оновлення", msg, parent=parent):
         return False
     try:
         for target in all_targets:
@@ -12702,7 +12702,7 @@ class HotelApp(ctk.CTk):
                 st['target'] = 0.7
                 tmp = _osp.path.join(_tfp.gettempdir(), 'main_window_update.py')
                 with open(tmp, 'wb') as f: f.write(data)
-                st['tmp'] = tmp
+                st['tmp'] = tmp; st['data'] = data
                 st['done'] = True
             except Exception as e:
                 st['err'] = str(e)
@@ -12733,7 +12733,9 @@ class HotelApp(ctk.CTk):
                 except Exception: pass
                 try: _ls_release()          # звільнити сесію, щоб новий запуск зміг увійти під тим же логіном
                 except Exception: pass
-                try: self._run_update(st['tmp'], silent=True)
+                try:
+                    if _upd_apply(st['data'], parent=self, confirm=False) is False:
+                        _fail("Не вдалось замінити файл програми")
                 except Exception as e: _fail(e)
             win.after(900, _step2)
 
@@ -15698,8 +15700,16 @@ class DashboardFrame(tk.Frame):
         try:
             import time as _tab
             _st = _load_app_settings() or {}
+            _snz = float(_st.get('upd_snoozed_until', 0) or 0)
+            if _snz > _tab.time() + 3700:          # давнє «Пізніше» на добу від старого банера — скидаємо
+                _snz = 0.0
+                _save_app_settings({'upd_snoozed_until': 0})
+            try:
+                log_info(f"[UPDATE] банер: remote={remote_ver} size_only={size_only} auto={_st.get('auto_update', True)} "
+                         f"snoozed={_snz > _tab.time()} last_size_match={_st.get('auto_update_last_size') == len(data)}")
+            except Exception: pass
             if (remote_ver and not size_only and _st.get('auto_update', True)
-                    and float(_st.get('upd_snoozed_until', 0) or 0) < _tab.time()
+                    and _snz < _tab.time()
                     and _st.get('auto_update_last_size') != len(data)):
                 try: compile(data, 'main_window.py', 'exec'); _ok = len(data) > 100000
                 except Exception: _ok = False
@@ -26883,6 +26893,8 @@ class CashierFrame(tk.Frame):
                     'rest':      f"{rest_svc_total:.0f}₴",
                     'total':     f"{paid_total:.0f}₴",
                     'ret':       f"-{(ret_total + inc_ret_total):.0f}₴" if (ret_total + inc_ret_total) > 0 else "0₴",
+                    'ret_inc':   f"-{inc_ret_total:.0f}₴" if inc_ret_total > 0 else "0₴",
+                    'ret_dep':   f"-{ret_total:.0f}₴" if ret_total > 0 else "0₴",
                     'dep':       f"{max(dep_total_bg + _op_dep - ret_total, 0):.0f}₴",
                     'rooms_cnt': str(bk_cnt),
                 },
@@ -26891,6 +26903,9 @@ class CashierFrame(tk.Frame):
                     'card':      f"{card_total:.0f}₴",
                     'transfer':  f"{transfer_total:.0f}₴",
                     'dep_split': f"{max(dep_total_bg + _op_dep - ret_total, 0):.0f}₴",
+                    'op_cash':   f"{_op_cash:.0f}₴",
+                    'op_dep':    f"{_op_dep:.0f}₴",
+                    'dep_in':    f"{dep_total_bg:.0f}₴",
                 },
                 _pay=pay, _pay_rows=pay_rows_all, _ret=ret_total,
                 _transfers=_tr_rows,
@@ -27427,6 +27442,13 @@ class CashierFrame(tk.Frame):
         refresh_btn(hdr, self._refresh_data, side='right', padx=8)
         btn(hdr, "💸 Переміщення", self._add_transfer, C['yellow'], 150, height=36).pack(side='right', padx=4)
 
+        # ── Вкладки каси: кожна відкриває велику гарну таблицю ──
+        _tabs = tk.Frame(self, bg=C['bg']); _tabs.pack(fill='x', padx=20, pady=(0, 8))
+        for _txt, _kind, _clr in (("📋  Транзакції зміни", 'tx', C['accent']),
+                                  ("💸  Переміщення коштів", 'transfer', '#e67e22'),
+                                  ("↩  Повернення коштів", 'refund', C['red'])):
+            btn(_tabs, _txt, lambda k=_kind: self._open_cash_table(k), _clr, 230, height=38).pack(side='left', padx=(0, 8))
+
         # ── Блок "Готівка в касі" зверху ──
         _cash_color = C['green'] if _real_cash >= 0 else C['red']
         _dep_balance = max(dep_total + _op_dep - ret_total, 0)
@@ -27468,46 +27490,52 @@ class CashierFrame(tk.Frame):
         self._noncash_banner_lbl = _noncash_val_lbl
         self._noncash_detail_lbl = _nc_detail
 
-        st = tk.Frame(self, bg=C['bg']); st.pack(fill='x', padx=20, pady=5)
-        for i, (lt, val, color, key) in enumerate([
+        # ── Два стовпчики: «Дохід за зміну» і «Розбивка за типом оплати» — назва зліва, сума справа ──
+        _cols = tk.Frame(self, bg=C['bg']); _cols.pack(fill='x', padx=20, pady=(5, 8))
+        _cols.columnconfigure(0, weight=3, uniform='cs'); _cols.columnconfigure(1, weight=2, uniform='cs')
+
+        def _rows_card(col, title_, items, store, padx, row=0, rowspan=1, pady=0):
+            cd = card(_cols); cd.grid(row=row, column=col, rowspan=rowspan, sticky='nsew', padx=padx, pady=pady)
+            lbl(cd, title_, 13, True).pack(anchor='w', padx=14, pady=(10, 4))
+            for lt, val, color, key in items:
+                r = ctk.CTkFrame(cd, fg_color=C['card2'], corner_radius=8)
+                r.pack(fill='x', padx=12, pady=3)
+                tk.Frame(r, bg=color, width=6).pack(side='left', fill='y', padx=(0, 10), pady=4)
+                lbl(r, lt, 12).pack(side='left', pady=7)
+                vl = lbl(r, val, 15, True, color if color not in ('#1a6b8a', '#2d7a4f') else C['text'])
+                vl.pack(side='right', padx=14)
+                store[key] = vl
+            tk.Frame(cd, bg=C['card'], height=8).pack()
+
+        _rows_card(0, "📊  Дохід за зміну", [
             ("🛏 Дохід номери",    f"{rooms_rev_only:.0f}₴",           C['accent'], 'rooms'),
             ("🛁 Бані",            f"{bani_rev:.0f}₴",                 '#1a6b8a',   'bani'),
             ("🌿 Бесідки",         f"{besidky_rev:.0f}₴",              '#2d7a4f',   'besidky'),
             ("🍽 Ресторан/Послуги",f"{rest_svc_total:.0f}₴",           '#9b59b6',   'rest'),
             ("✅ Всього отримано", f"{paid_total:.0f}₴",               C['green'],  'total'),
-            ("↩️ Повернено",       f"-{(ret_total + inc_ret_total):.0f}₴" if (ret_total + inc_ret_total) else "0₴", C['red'], 'ret'),
+            ("↩️ Повернено доходу", f"-{inc_ret_total:.0f}₴" if inc_ret_total else "0₴", C['red'], 'ret_inc'),
+            ("🔓 Повернено залогів", f"-{ret_total:.0f}₴" if ret_total else "0₴", C['red'], 'ret_dep'),
             ("🔒 Залишок залогів", f"{max(dep_total_bg + _op_dep - ret_total, 0):.0f}₴", '#e67e22', 'dep'),
             ("🏨 Заселені",        str(bk_cnt),                        C['green'],  'rooms_cnt'),
-        ]):
-            st.columnconfigure(i, weight=1)
-            c = ctk.CTkFrame(st, fg_color=color, corner_radius=12)
-            c.grid(row=0, column=i, padx=6, pady=4, sticky='ew', ipady=0)
-            val_lbl = lbl(c, val, 15, True, 'white'); val_lbl.pack(pady=(3,0))
-            lbl(c, lt, 10, color='white').pack(pady=(0,3))
-            self._stat_lbls[key] = val_lbl
+        ], self._stat_lbls, (0, 8), row=0, rowspan=2)
 
-        # cash_total / card_total / transfer_total вже обраховано з SQL вище
-
-        split = card(self); split.pack(fill='x', padx=20, pady=8)
-        lbl(split, "💵  Розбивка за типом оплати", 13, True).pack(anchor='w', padx=12, pady=(10,5))
-        sf = ctk.CTkFrame(split, fg_color='transparent'); sf.pack(fill='x', padx=12, pady=(0,12))
-        sf.columnconfigure((0,1,2,3), weight=1)
-        for col, (lt, val, color, key) in enumerate([
+        _rows_card(1, "💵  Розбивка за типом оплати", [
             ("💵 Готівка",         f"{cash_total:.0f}₴",     C['green'],  'cash'),
             ("💳 Картка",          f"{card_total:.0f}₴",     C['accent'], 'card'),
             ("🏦 Переказ",         f"{transfer_total:.0f}₴", '#9b59b6',   'transfer'),
             ("🔒 Залишок залогів",  f"{max(dep_total_bg + _op_dep - ret_total, 0):.0f}₴", '#e67e22',   'dep_split'),
-        ]):
-            c = ctk.CTkFrame(sf, fg_color=color, corner_radius=10)
-            c.grid(row=0, column=col, padx=8, pady=4, sticky='ew', ipady=0)
-            val_lbl = lbl(c, val, 15, True, 'white'); val_lbl.pack(pady=(3,0))
-            lbl(c, lt, 10, color='white').pack(pady=(0,3))
-            self._split_lbls[key] = val_lbl
+        ], self._split_lbls, (8, 0), row=0)
+
+        _rows_card(1, "🏁  Відкриття зміни та залоги", [
+            ("💵 Готівка при відкритті",   f"{_op_cash:.0f}₴",       C['green'],  'op_cash'),
+            ("🔒 Залогів при відкритті",   f"{_op_dep:.0f}₴",        '#e67e22',   'op_dep'),
+            ("➕ Внесено залогів за зміну", f"{dep_total_bg:.0f}₴",   '#e67e22',   'dep_in'),
+        ], self._split_lbls, (8, 0), row=1, pady=(8, 0))
 
         METHOD_UA = {'cash':'готівка','card':'картка','transfer':'переказ','online':'онлайн'}
 
         # ── Переміщення коштів (зліва) + Транзакції зміни (справа) ──
-        split_row = tk.Frame(self, bg=C['bg']); split_row.pack(fill='both', expand=True, padx=20, pady=8)
+        split_row = tk.Frame(self, bg=C['bg'])   # малі таблиці сховані: дані показують вкладки зверху (_open_cash_table)
         split_row.columnconfigure(0, weight=1)
         split_row.columnconfigure(1, weight=2)
         split_row.rowconfigure(0, weight=1)
@@ -27565,6 +27593,114 @@ class CashierFrame(tk.Frame):
         ff2.pack(fill='both', expand=True, padx=8, pady=(0,10))
         self._pay_tree = at
         self._all_tree = at
+
+    # ══════════════ ВЕЛИКІ ТАБЛИЦІ КАСИ (вкладки) ══════════════
+    def _open_cash_table(self, kind):
+        """Відкриває на всю сторінку каси гарно оформлену таблицю: транзакції зміни,
+        переміщення коштів або повернення коштів."""
+        try:
+            if getattr(self, '_cash_ov', None) is not None:
+                self._cash_ov.destroy()
+        except Exception: pass
+        ov = tk.Frame(self, bg=C['bg']); ov.place(x=0, y=0, relwidth=1, relheight=1); ov.lift()
+        self._cash_ov = ov
+        titles = {'tx': ("📋  Транзакції зміни", C['accent']),
+                  'transfer': ("💸  Переміщення коштів", '#e67e22'),
+                  'refund': ("↩  Повернення коштів", C['red'])}
+        title, accent = titles[kind]
+        if kind == 'transfer':
+            cols = (('time', 'Час', 120, 'center'), ('amount', 'Сума', 140, 'e'),
+                    ('reason', 'Призначення', 520, 'w'), ('user', 'Касир', 200, 'center'))
+            src = getattr(self, '_transfer_tree', None); amt_i = 1
+        else:
+            cols = (('time', 'Дата / Час', 150, 'center'), ('room', 'Кімната', 110, 'center'),
+                    ('guest', 'Гість', 280, 'w'), ('amount', 'Сума', 130, 'e'),
+                    ('method', 'Метод', 110, 'center'), ('note', 'Нотатка', 460, 'w'))
+            src = getattr(self, '_all_tree', None); amt_i = 3
+
+        # ── шапка ──
+        top = tk.Frame(ov, bg=C['bg']); top.pack(fill='x', padx=20, pady=(14, 6))
+        btn(top, "⬅ Назад до каси", lambda: (ov.destroy(), setattr(self, '_cash_ov', None)),
+            C['card2'], 190, height=36).pack(side='left')
+        lbl(top, title, 20, True).pack(side='left', padx=16)
+        if kind == 'transfer':
+            btn(top, "+ Додати переміщення", lambda: self._add_transfer(), C['yellow'], 210, height=36).pack(side='right')
+        elif kind == 'refund':
+            btn(top, "↩ Повернути кошти", lambda: self._refund_dialog(), C['red'], 200, height=36).pack(side='right')
+        _q = ent(top, "🔍 Пошук…", w=240); _q.pack(side='right', padx=10)
+
+        # ── підсумки ──
+        chips = tk.Frame(ov, bg=C['bg']); chips.pack(fill='x', padx=20, pady=(0, 8))
+        def _chip(text_, color):
+            f_ = ctk.CTkFrame(chips, fg_color=C['card'], corner_radius=10)
+            f_.pack(side='left', padx=(0, 10))
+            l_ = lbl(f_, text_, 13, True, color); l_.pack(padx=16, pady=8)
+            return l_
+        c_cnt = _chip("", C['text']); c_in = _chip("", C['green']); c_out = _chip("", C['red'])
+
+        # ── таблиця ──
+        st = ttk.Style()
+        st.configure('CashBig.Treeview', background=C['card'], fieldbackground=C['card'],
+                     foreground=C['text'], rowheight=38, font=('Segoe UI', 12), borderwidth=0)
+        st.configure('CashBig.Treeview.Heading', background=_HEAD_BG, foreground=_HEAD_FG,
+                     font=('Segoe UI', 12, 'bold'), relief='flat', padding=(10, 10))
+        st.map('CashBig.Treeview', background=[('selected', C['accent'])], foreground=[('selected', 'white')])
+        wrap = tk.Frame(ov, bg=C['border'], highlightthickness=0); wrap.pack(fill='both', expand=True, padx=20, pady=(0, 16))
+        tv = ttk.Treeview(wrap, columns=[c[0] for c in cols], show='headings', style='CashBig.Treeview')
+        vs = ttk.Scrollbar(wrap, orient='vertical', command=tv.yview); tv.configure(yscrollcommand=vs.set)
+        vs.pack(side='right', fill='y'); tv.pack(side='left', fill='both', expand=True, padx=1, pady=1)
+        for key, head, w_, anc in cols:
+            tv.heading(key, text=head); tv.column(key, width=w_, anchor=anc, stretch=(key in ('note', 'reason', 'guest')))
+        tv.tag_configure('odd', background=C['card'])
+        tv.tag_configure('even', background=C['card2'])
+        tv.tag_configure('neg', foreground='#ff6b6b')
+        tv.tag_configure('pos', foreground='#4cd48a')
+        tv.tag_configure('transfer', foreground='#f5a742')
+
+        def _num(v):
+            try: return float(str(v).replace('₴', '').replace('+', '').replace(' ', '').replace(',', '.'))
+            except Exception: return 0.0
+
+        def _fill(*_):
+            q = (_q.get() or '').strip().lower()
+            for i in tv.get_children(): tv.delete(i)
+            n = 0; tot_in = 0.0; tot_out = 0.0
+            rows = []
+            if src is not None:
+                for iid in src.get_children():
+                    rows.append(tuple(src.item(iid, 'values')))
+            for vals in rows:
+                a = _num(vals[amt_i]) if len(vals) > amt_i else 0.0
+                if kind == 'refund' and a >= 0: continue
+                if q and q not in " ".join(str(x) for x in vals).lower(): continue
+                tag_zebra = 'even' if n % 2 else 'odd'
+                if kind == 'transfer': tags = (tag_zebra, 'transfer')
+                else: tags = (tag_zebra, 'neg' if a < 0 else ('pos' if a > 0 else ''))
+                tv.insert('', 'end', values=vals, tags=tags)
+                n += 1
+                if a >= 0: tot_in += a
+                else: tot_out += -a
+            if kind == 'transfer':
+                c_cnt.configure(text=f"Записів: {n}"); c_in.configure(text=f"Переміщено: {tot_in:.0f}₴"); c_out.configure(text="")
+            elif kind == 'refund':
+                c_cnt.configure(text=f"Повернень: {n}"); c_in.configure(text=""); c_out.configure(text=f"Повернено: {tot_out:.0f}₴")
+            else:
+                c_cnt.configure(text=f"Операцій: {n}"); c_in.configure(text=f"Надходження: +{tot_in:.0f}₴")
+                c_out.configure(text=f"Повернення: −{tot_out:.0f}₴")
+        _q.bind('<KeyRelease>', _fill)
+        _fill()
+        # якщо дані змінились (нове повернення / переміщення) — оновити таблицю, поки вона відкрита
+        def _watch(prev=[None]):
+            try:
+                if not ov.winfo_exists(): return
+            except Exception: return
+            try:
+                sig = (len(src.get_children()) if src is not None else 0)
+                if prev[0] is not None and sig != prev[0]: _fill()
+                prev[0] = sig
+            except Exception: pass
+            ov.after(1500, _watch)
+        ov.after(1500, _watch)
 
     # ══════════════ ПОВЕРНЕННЯ КОШТІВ ══════════════
     _RF_KIND_LABEL = {'room': '🛏 Номер', 'bath': '🛁 Баня', 'gaz': '🌿 Бесідка',
