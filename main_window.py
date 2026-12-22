@@ -117,7 +117,7 @@ import time as _time_mod
 import queue as _queue_mod
 import traceback as _tb_mod
 
-APP_VERSION = "1.1.0"  # Версія — змінюйте при кожному оновленні
+APP_VERSION = "1.2.0"  # Версія — змінюйте при кожному оновленні
 SYNC_INTERVAL = 60    # секунд між автосинхронізаціями
 
 # За рішенням: при збої зв'язку з сервером програма повинна показувати
@@ -7752,6 +7752,66 @@ def _teardown_session(root_win):
         pass
 
 
+
+# ══════════════════════════════════════════════════════
+# ОНОВЛЕННЯ ЧЕРЕЗ СЕРВЕР БД: файл програми зберігається в таблиці app_updates.
+# Розробник публікує версію кнопкою (Налаштування → Оновлення), а всі ПК, підключені
+# до цієї БД, самі її знаходять, завантажують і встановлюють (якщо версія вища).
+# ══════════════════════════════════════════════════════
+def _app_ver_tuple(v):
+    import re as _rv
+    return tuple(int(x) for x in _rv.findall(r'\d+', str(v or '')))[:4]
+
+def _upd_file_version(raw):
+    import re as _rv
+    if isinstance(raw, str): raw = raw.encode('utf-8', 'ignore')
+    m = _rv.search(rb'^APP_VERSION\s*=\s*["\']([0-9]+(?:\.[0-9]+)*)["\']', raw, _rv.MULTILINE)
+    return m.group(1).decode() if m else None
+
+def _upd_ensure_table():
+    from app.utils.db import query as _q
+    _q("""CREATE TABLE IF NOT EXISTS app_updates (
+            id SERIAL PRIMARY KEY, version TEXT NOT NULL, sha256 TEXT, size INTEGER,
+            data BYTEA NOT NULL, author TEXT, created_at TIMESTAMPTZ DEFAULT now())""", fetch=None)
+
+def _upd_db_meta():
+    """Остання опублікована версія: {'id','version','sha256','size','created_at'} або None."""
+    from app.utils.db import query as _q
+    try:
+        r = _q("SELECT id, version, sha256, size, author, created_at FROM app_updates ORDER BY id DESC LIMIT 1",
+               fetch='one')
+    except Exception:
+        return None          # таблиці ще немає / БД недоступна
+    return dict(r) if r else None
+
+def _upd_db_fetch(uid, sha=None):
+    import zlib as _z, hashlib as _h
+    from app.utils.db import query as _q
+    r = _q("SELECT data FROM app_updates WHERE id=%s", (uid,), fetch='one')
+    raw = _z.decompress(bytes(r['data']))
+    if sha and _h.sha256(raw).hexdigest() != sha:
+        raise RuntimeError("Контрольна сума файлу не збігається — завантаження пошкоджене")
+    return raw
+
+def _upd_db_publish(raw, author=''):
+    """Публікує файл програми на сервері БД. Повертає версію. Кидає виняток, якщо файл непридатний."""
+    import zlib as _z, hashlib as _h, psycopg2 as _pg
+    from app.utils.db import query as _q
+    ver = _upd_file_version(raw)
+    if not ver:
+        raise RuntimeError("У файлі немає рядка APP_VERSION = \"X.Y.Z\"")
+    if len(raw) < 100000:
+        raise RuntimeError("Файл замалий для програми")
+    compile(raw, 'main_window.py', 'exec')
+    _upd_ensure_table()
+    last = _upd_db_meta()
+    if last and _app_ver_tuple(ver) <= _app_ver_tuple(last['version']):
+        raise RuntimeError(f"Версія {ver} не вища за опубліковану ({last['version']}). Збільште APP_VERSION.")
+    _q("INSERT INTO app_updates(version, sha256, size, data, author) VALUES (%s,%s,%s,%s,%s)",
+       (ver, _h.sha256(raw).hexdigest(), len(raw), _pg.Binary(_z.compress(raw, 9)), author), fetch=None)
+    return ver
+
+
 def _relogin(root_win):
     """Закрити поточну сесію і показати вікно авторизації."""
     try:
@@ -12682,7 +12742,7 @@ class HotelApp(ctk.CTk):
             return False
         return True
 
-    def _auto_update_countdown(self, raw, info, remote_size):
+    def _auto_update_countdown(self, raw, info, remote_size, countdown=True):
         """Банер із зворотним відліком; по закінченню оновлення ставиться само й програма перезапускається."""
         import time as _tau, tempfile as _tfa, os as _osa
         if getattr(self, '_auto_upd_active', False):
@@ -12716,6 +12776,8 @@ class HotelApp(ctk.CTk):
                 if not bn.winfo_exists(): self._auto_upd_active = False; return
             except Exception:
                 return
+            if not countdown:
+                txt.configure(text=f"  🆕 Доступне оновлення програми ({info})  "); return
             if left[0] <= 0:
                 _go(); return
             txt.configure(text=f"  🆕 Нова версія ({info}). Автоматичне оновлення і перезапуск через {left[0]} с  ")
@@ -12742,6 +12804,30 @@ class HotelApp(ctk.CTk):
         """Фонова перевірка оновлень на MEGA при запуску."""
         import threading as _thr_mu
         def _bg():
+            # ── 1) Сервер БД: головне джерело оновлень ──
+            try:
+                import time as _tdb
+                meta = _upd_db_meta()
+                if meta:
+                    if _app_ver_tuple(meta['version']) > _app_ver_tuple(APP_VERSION):
+                        if float((_load_app_settings() or {}).get('upd_snoozed_until', 0) or 0) > _tdb.time():
+                            return
+                        raw_db = _upd_db_fetch(meta['id'], meta.get('sha256'))
+                        if (_load_app_settings() or {}).get('auto_update_last_size') == len(raw_db):
+                            return      # цей файл уже ставили, а версія не змінилась — не зациклюватись
+                        info_db = f"v{APP_VERSION} → v{meta['version']}"
+                        auto_db = bool((_load_app_settings() or {}).get('auto_update', True))
+                        self.after(0, lambda: self._auto_update_countdown(raw_db, info_db, len(raw_db), countdown=auto_db))
+                    return
+            except Exception as _edb:
+                try: log_error("update(DB)", _edb)
+                except Exception: pass
+            # ── 2) Резерв: власне посилання (лише якщо задане в налаштуваннях) ──
+            try:
+                if not ((_load_app_settings() or {}).get('update_url') or '').strip():
+                    return
+            except Exception:
+                return
             try:
                 import urllib.request as _ur2, re as _re2, os as _os_mu, sys as _sys_mu
                 # Читаємо збережене посилання або дефолтне
@@ -43511,6 +43597,67 @@ class SettingsFrame(tk.Frame):
             # MEGA — повертаємо як є (завантаження через браузер)
             # Інші — повертаємо як є
             return url
+
+        # ── Оновлення через сервер БД ──
+        sc_ = card(f); sc_.pack(fill='x', pady=(0, 6))
+        lbl(sc_, "🗄  Оновлення через сервер", 13, True).pack(anchor='w', padx=12, pady=(10, 2))
+        lbl(sc_, "Усі ПК, підключені до цієї БД, самі знаходять і встановлюють нову версію (раз на годину).",
+            10, color=C['text2']).pack(anchor='w', padx=12)
+        _srv_lbl = lbl(sc_, "Версія на сервері: перевіряю…", 11, color=C['text2']); _srv_lbl.pack(anchor='w', padx=12, pady=(6, 2))
+        _srv_res = lbl(sc_, "", 10, color=C['text2']); _srv_res.pack(anchor='w', padx=12)
+        _srv_row = tk.Frame(sc_, bg=C['card']); _srv_row.pack(fill='x', padx=12, pady=(4, 12))
+
+        def _srv_refresh():
+            import threading as _ths
+            def _b():
+                try:
+                    m = _upd_db_meta()
+                    if m:
+                        _t = m['created_at'].strftime('%d.%m.%Y %H:%M') if m.get('created_at') else ''
+                        txt = f"Версія на сервері: v{m['version']}  (опубліковано {_t})   ·   ця програма: v{APP_VERSION}"
+                    else:
+                        txt = f"На сервері ще нічого не опубліковано   ·   ця програма: v{APP_VERSION}"
+                except Exception as e:
+                    txt = f"Не вдалось перевірити: {e}"
+                try: _srv_lbl.after(0, lambda: _srv_lbl.configure(text=txt))
+                except Exception: pass
+            _ths.Thread(target=_b, daemon=True).start()
+
+        def _srv_check_now():
+            try:
+                _save_app_settings({'upd_snoozed_until': 0, 'auto_update_last_size': 0})
+                self.winfo_toplevel()._check_mega_update_bg()
+                _srv_res.configure(text="Перевірку запущено — якщо є нова версія, зверху з'явиться повідомлення.", text_color=C['text2'])
+            except Exception as e:
+                _srv_res.configure(text=str(e), text_color=C['red'])
+        btn(_srv_row, "🔍 Перевірити зараз", _srv_check_now, C['accent'], 180, height=34).pack(side='left', padx=(0, 6))
+
+        def _srv_publish():
+            try:
+                with open(real_dst, 'rb') as fh: data = fh.read()
+                ver = _upd_file_version(data)
+                if not messagebox.askyesno("Опублікувати оновлення",
+                        f"Опублікувати на сервері файл програми версії {ver}?\n\n{real_dst}\n\n"
+                        "Усі ПК із цією БД самі оновляться до цієї версії."):
+                    return
+                _srv_res.configure(text="Публікую…", text_color=C['yellow'])
+                import threading as _thq
+                def _b():
+                    try:
+                        v = _upd_db_publish(data, (self.user or {}).get('username', ''))
+                        msg, col = f"✅ Опубліковано v{v}. ПК оновляться протягом години.", C['green']
+                    except Exception as e:
+                        msg, col = f"❌ {e}", C['red']
+                    try:
+                        _srv_res.after(0, lambda: _srv_res.configure(text=msg, text_color=col))
+                        _srv_refresh()
+                    except Exception: pass
+                _thq.Thread(target=_b, daemon=True).start()
+            except Exception as e:
+                _srv_res.configure(text=f"❌ {e}", text_color=C['red'])
+        if _is_developer(self.user) or str((self.user or {}).get('role', '')).lower() == 'admin':
+            btn(_srv_row, "📤 Опублікувати цю версію на сервері", _srv_publish, C['green'], 300, height=34).pack(side='left', padx=4)
+        _srv_refresh()
 
         # ── Блок онлайн оновлення ────────────────────────────────────────────
         mc = card(f); mc.pack(fill='x', pady=(0,6))
