@@ -117,7 +117,7 @@ import time as _time_mod
 import queue as _queue_mod
 import traceback as _tb_mod
 
-APP_VERSION = "1.7.7"  # Версія — змінюйте при кожному оновленні
+APP_VERSION = "1.8.0"  # Версія — змінюйте при кожному оновленні
 SYNC_INTERVAL = 60    # секунд між автосинхронізаціями
 
 # За рішенням: при збої зв'язку з сервером програма повинна показувати
@@ -2966,6 +2966,60 @@ def _ask_opening_balances(full_name, prev_dep):
     _dlg.wait_window()
     return (_res[0], _res[1]) if _ok[0] else None
 
+def _is_admin_user(u):
+    return (u or {}).get('role') in ('admin', 'manager')
+
+def _pick_cashier(title, text, default_username=None, ok_text="Далі"):
+    """Діалог вибору рецепціоніста (для адміна). -> dict(username, full_name, role) або None."""
+    import tkinter as _tk3
+    import customtkinter as _ctk3
+    from app.utils.db import query as _q3
+    try:
+        rows = _q3("SELECT username, full_name, role FROM users WHERE active=TRUE "
+                   "ORDER BY (role='receptionist') DESC, full_name", fetch='all') or []
+    except Exception as e:
+        log_error("_pick_cashier", e); rows = []
+    users = []
+    for r in rows:
+        try: users.append({'username': r['username'], 'full_name': r['full_name'] or r['username'], 'role': r['role']})
+        except Exception: users.append({'username': r[0], 'full_name': r[1] or r[0], 'role': r[2]})
+    if not users: return None
+    labels = [f"{u['full_name']}  ({u['username']})" for u in users]
+    root = getattr(_tk3, '_default_root', None)
+    d = _ctk3.CTkToplevel(root) if root is not None else _ctk3.CTkToplevel()
+    d.title(title); d.configure(fg_color=C['bg']); d.resizable(False, False)
+    W, H = 460, 250
+    try:
+        d.update_idletasks()
+        d.geometry(f"{W}x{H}+{(d.winfo_screenwidth()-W)//2}+{(d.winfo_screenheight()-H)//2}")
+        if root is not None and str(root.state()) != 'withdrawn': d.transient(root)
+    except Exception: pass
+    f = _ctk3.CTkFrame(d, fg_color=C['card'], corner_radius=12); f.pack(fill='both', expand=True, padx=15, pady=15)
+    _ctk3.CTkLabel(f, text=title, font=('Segoe UI', 15, 'bold'), text_color=C['accent']).pack(anchor='w', padx=15, pady=(14, 4))
+    _ctk3.CTkLabel(f, text=text, font=('Segoe UI', 11), text_color=C['text2'], wraplength=400, justify='left').pack(anchor='w', padx=15, pady=(0, 10))
+    idx = 0
+    if default_username:
+        for i, u in enumerate(users):
+            if u['username'] == default_username: idx = i; break
+    var = _ctk3.StringVar(value=labels[idx])
+    _ctk3.CTkOptionMenu(f, values=labels, variable=var, width=400, height=36, fg_color=C['card2'],
+                        button_color=C['accent']).pack(padx=15, pady=4)
+    res = [None]
+    def ok():
+        try: res[0] = users[labels.index(var.get())]
+        except Exception: res[0] = None
+        d.destroy()
+    bf = _ctk3.CTkFrame(f, fg_color='transparent'); bf.pack(fill='x', padx=15, pady=14)
+    _ctk3.CTkButton(bf, text=ok_text, command=ok, fg_color=C['green'], height=38,
+                    font=('Segoe UI', 12, 'bold')).pack(side='left', fill='x', expand=True, padx=(0, 6))
+    _ctk3.CTkButton(bf, text="Скасувати", command=d.destroy, fg_color=C['card2'], height=38).pack(side='left', fill='x', expand=True)
+    try:
+        d.deiconify(); d.lift(); d.attributes('-topmost', True)
+        d.after(300, lambda: d.attributes('-topmost', False)); d.focus_force(); d.grab_set()
+    except Exception: pass
+    d.wait_window()
+    return res[0]
+
 def get_prev_shift_deposits():
     """Залоги, передані від ОСТАННЬОЇ закритої зміни."""
     from app.utils.db import query
@@ -2982,7 +3036,7 @@ def get_prev_shift_deposits():
         pass
     return 0.0
 
-def open_shift_now(user, opening_cash=0.0, opening_deposits=0.0):
+def open_shift_now(user, opening_cash=0.0, opening_deposits=0.0, on_behalf=False):
     """Відкриває нову зміну (викликається кнопкою «Відкрити зміну»). -> shift_id."""
     import os, json, datetime as _dt
     _ensure_shifts_table()
@@ -3007,8 +3061,11 @@ def open_shift_now(user, opening_cash=0.0, opening_deposits=0.0):
             with open(sfile, encoding='utf-8') as f: s = json.load(f)
         except Exception: s = {}
         now = _dt.datetime.now()
-        s.update({'shift_id': sid, 'login_dt': now.isoformat(), 'login_at': now.strftime('%d.%m.%Y %H:%M:%S'),
-                  'user': username, 'full_name': full_name, 'role': (user or {}).get('role', '')})
+        if on_behalf:
+            s.update({'shift_id': sid, 'login_dt': now.isoformat(), 'login_at': now.strftime('%d.%m.%Y %H:%M:%S')})
+        else:
+            s.update({'shift_id': sid, 'login_dt': now.isoformat(), 'login_at': now.strftime('%d.%m.%Y %H:%M:%S'),
+                      'user': username, 'full_name': full_name, 'role': (user or {}).get('role', '')})
         with open(sfile, 'w', encoding='utf-8') as f: json.dump(s, f, ensure_ascii=False, indent=2)
     except Exception as e:
         print(f"open_shift_now session error: {e}")
@@ -15412,15 +15469,24 @@ class DashboardFrame(tk.Frame):
         except Exception: sid = None
         if sid:
             messagebox.showinfo("", "Зміна вже відкрита."); self._load_data_async(); return
+        _shift_user = self.user; _behalf = False
+        if _is_admin_user(self.user):
+            _pu = _pick_cashier("☀ Відкрити зміну за рецепціоніста",
+                                "Оберіть співробітника, на якого буде відкрито зміну.",
+                                (self.user or {}).get('username'), "Далі")
+            if _pu is None: return
+            _shift_user = _pu; _behalf = _pu.get('username') != (self.user or {}).get('username')
+            if _behalf:
+                log_info(f"[SHIFT] адмін {(self.user or {}).get('username')} відкриває зміну за {_pu.get('username')}")
         prev = get_prev_shift_deposits()
-        res = _ask_opening_balances(self.user.get('full_name', ''), prev)
+        res = _ask_opening_balances(_shift_user.get('full_name', ''), prev)
         if res is None: return
         cash, dep = res
         try: self._open_shift_btn.configure(state='disabled', text="⏳ Відкриваю...")
         except Exception: pass
         def work():
             err = None; nsid = None
-            try: nsid = open_shift_now(self.user, cash, dep)
+            try: nsid = open_shift_now(_shift_user, cash, dep, on_behalf=_behalf)
             except Exception as e: err = e
             def done():
                 try:
@@ -27826,7 +27892,7 @@ class CashierFrame(tk.Frame):
                   AND (ro.created_at {_KY})::date BETWEEN %s AND %s
                 UNION ALL
                 SELECT so.total, 'cash', CONCAT('Послуга: ', COALESCE(sv.name, so.note, '?')),
-                       so.created_at {_KY}, COALESCE(g2.name, b2.guest_name, '—'), COALESCE(r2.number, '—')
+                       so.created_at {_KY}, COALESCE(g2.name, '—'), COALESCE(r2.number, '—')
                 FROM service_orders so
                 LEFT JOIN bookings b2 ON so.booking_id=b2.id
                 LEFT JOIN guests g2 ON b2.guest_id=g2.id
@@ -33045,6 +33111,8 @@ class ReportsFrame(tk.Frame):
     def _show_placeholder(self):
         """Порожній екран до натискання «Сформувати»."""
         try:
+            if getattr(self, '_zx_rendered', False):
+                return   # звіт (X/Z) вже показано — не затирати його та функцію друку
             for w in self.result.winfo_children(): w.destroy()
             lbl(self.result,"Оберіть період і тип звіту, потім натисніть  «▶ Сформувати»",14,
                 color=C['text2']).pack(pady=80)
@@ -34799,6 +34867,18 @@ class ReportsFrame(tk.Frame):
 
         def close_shift():
             from app.utils.db import query as db_q, get_conn
+            _closed_for = None
+            _me = getattr(self.winfo_toplevel(), 'user', None) or {}
+            if _is_admin_user(_me):
+                _opener = None
+                try:
+                    _r = db_q("SELECT username FROM shifts WHERE status='open' ORDER BY id DESC LIMIT 1", fetch='one')
+                    if _r: _opener = _r['username'] if hasattr(_r, 'keys') else _r[0]
+                except Exception: pass
+                _closed_for = _pick_cashier("🔴 Закрити зміну за рецепціоніста",
+                                            "Оберіть, за кого закривається зміна (за замовчуванням — той, хто її відкрив).",
+                                            _opener or _me.get('username'), "Далі")
+                if _closed_for is None: return
             if not messagebox.askyesno("Z-звіт",
                 f"Закрити зміну {today.strftime('%d.%m.%Y')}?\n\n"
                 f"Готівка: {cash_total:.2f}₴\n"
@@ -34838,6 +34918,8 @@ class ReportsFrame(tk.Frame):
                 'card': card_total,
                 'total': grand_total,
                 'tx': tx_count,
+                'closed_by': _me.get('username') if _me else None,
+                'closed_for': (_closed_for or {}).get('username'),
             })
             with open(zfile, 'w') as f_: json.dump(zlog, f_, ensure_ascii=False, indent=2)
 
@@ -34895,6 +34977,11 @@ class ReportsFrame(tk.Frame):
                 ShiftClosedDlg(self, today, cash_total, card_total, transfer_total, grand_total, tx_count,
                                 fiscal_status=_fiscal_status)
 
+            if not callable(getattr(self, '_do_print_report_fn', None)):
+                # функція друку не готова — не ламаємо закриття зміни
+                log_error("close_shift: друк звіту", Exception("немає функції друку; показую підсумок без друку"))
+                _after_shift_receipt_closed2()
+                return
             try:
                 self._do_print_report_fn(on_close=_after_shift_receipt_closed2, auto_print=True)
             except TypeError:
@@ -34919,6 +35006,7 @@ class ReportsFrame(tk.Frame):
             12, color=C['yellow']).pack(padx=15, pady=12)
 
     def _show_xz_report(self, report_date, report_type, shift_start=None, shift_id=None, table_mode=False, allow_close=False):
+        self._zx_rendered = True
         from app.utils.db import query
         is_z = report_type == 'Z-звіт'
         today = report_date
