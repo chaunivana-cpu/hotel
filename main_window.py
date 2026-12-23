@@ -117,7 +117,7 @@ import time as _time_mod
 import queue as _queue_mod
 import traceback as _tb_mod
 
-APP_VERSION = "1.8.0"  # Версія — змінюйте при кожному оновленні
+APP_VERSION = "1.8.1"  # Версія — змінюйте при кожному оновленні
 SYNC_INTERVAL = 60    # секунд між автосинхронізаціями
 
 # За рішенням: при збої зв'язку з сервером програма повинна показувати
@@ -6062,26 +6062,32 @@ public class RawPrinterHelper {
     public static extern bool EndPagePrinter(IntPtr hPrinter);
     [DllImport("winspool.Drv", EntryPoint="WritePrinter", SetLastError=true, ExactSpelling=true, CallingConvention=CallingConvention.StdCall)]
     public static extern bool WritePrinter(IntPtr hPrinter, IntPtr pBytes, int dwCount, out int dwWritten);
+    public static int Err = 0; public static string Step = "";
     public static bool SendBytesToPrinter(string szPrinterName, byte[] pBytes) {
         IntPtr hPrinter;
         DOCINFOA di = new DOCINFOA();
         di.pDocName = "Hotel Receipt";
         di.pDataType = "RAW";
         bool ok = false;
+        Step = "OpenPrinter";
         if (OpenPrinter(szPrinterName, out hPrinter, IntPtr.Zero)) {
+            Step = "StartDocPrinter";
             if (StartDocPrinter(hPrinter, 1, di)) {
+                Step = "StartPagePrinter";
                 if (StartPagePrinter(hPrinter)) {
+                    Step = "WritePrinter";
                     IntPtr pUnmanaged = Marshal.AllocCoTaskMem(pBytes.Length);
                     Marshal.Copy(pBytes, 0, pUnmanaged, pBytes.Length);
                     int written;
                     ok = WritePrinter(hPrinter, pUnmanaged, pBytes.Length, out written);
                     Marshal.FreeCoTaskMem(pUnmanaged);
+                    if (!ok) Err = Marshal.GetLastWin32Error();
                     EndPagePrinter(hPrinter);
-                }
+                } else { Err = Marshal.GetLastWin32Error(); }
                 EndDocPrinter(hPrinter);
-            }
+            } else { Err = Marshal.GetLastWin32Error(); }
             ClosePrinter(hPrinter);
-        }
+        } else { Err = Marshal.GetLastWin32Error(); }
         return ok;
     }
     public static bool SendFileToPrinter(string szPrinterName, string szFileName) {
@@ -6098,7 +6104,8 @@ public class RawPrinterHelper {
             "$code = @'\n" + cs_code + "\n'@\n"
             "Add-Type -TypeDefinition $code -Language CSharp\n"
             f"$ok = [RawPrinterHelper]::SendFileToPrinter('{pname_esc}', '{dpath_esc}')\n"
-            "if ($ok) { Write-Output 'PRINT_OK' } else { Write-Output 'PRINT_FAIL' }\n"
+            "if ($ok) { Write-Output 'PRINT_OK' } else { Write-Output ('PRINT_FAIL step=' + [RawPrinterHelper]::Step + ' winerr=' + [RawPrinterHelper]::Err); "
+            "try { Write-Output ('PRINTERS: ' + ((Get-CimInstance Win32_Printer | ForEach-Object { $_.Name + ' [' + $_.PrinterStatus + (if ($_.WorkOffline) {',offline'} else {''}) + ']' }) -join ' | ')) } catch {} }\n"
         )
 
         with tempfile.NamedTemporaryFile(delete=False, suffix='.ps1', mode='w', encoding='utf-8') as pf:
@@ -6114,7 +6121,10 @@ public class RawPrinterHelper {
 
         if 'PRINT_OK' in out:
             return True
-        raise RuntimeError(f"PowerShell RAW-друк не вдався (код {r.returncode}).\n{err or out}")
+        _hint = ("\n\nПринтер у налаштуваннях: «" + str(printer_name) + "».\n"
+                 "winerr 1801 = такого принтера немає (змініть назву в Налаштування → Принтер чеків);\n"
+                 "winerr 5 = немає доступу; 1722/1789 = принтер недоступний по мережі; 2 = не знайдено.")
+        raise RuntimeError(f"PowerShell RAW-друк не вдався (код {r.returncode}).\n{(err or '').strip()}\n{out.strip()}{_hint}")
     finally:
         for _p in (data_path, ps1_path):
             if _p:
@@ -13938,6 +13948,11 @@ class HotelApp(ctk.CTk):
                 log_info(f"Чат: unread={total}, нове={info[2] if info else None}")
             self.after(0, lambda: self._chat_apply(total, info, first))
         except Exception as e:
+            try:
+                if 'chat_messages' in str(e) or 'chat_reads' in str(e):
+                    global _CHAT_TABLES_OK
+                    _CHAT_TABLES_OK = False      # інша БД (хмара) без таблиць чату — створимо знову
+            except Exception: pass
             log_error("chat poll", e)
 
     def _chat_apply(self, total, info, first):
