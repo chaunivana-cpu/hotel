@@ -117,7 +117,7 @@ import time as _time_mod
 import queue as _queue_mod
 import traceback as _tb_mod
 
-APP_VERSION = "2.0.0"  # Версія — змінюйте при кожному оновленні
+APP_VERSION = "2.0.1"  # Версія — змінюйте при кожному оновленні
 SYNC_INTERVAL = 60    # секунд між автосинхронізаціями
 
 # За рішенням: при збої зв'язку з сервером програма повинна показувати
@@ -16058,6 +16058,44 @@ class DashboardFrame(tk.Frame):
 
         btn(row, "✕", _dismiss, C['card2'], 34, height=32).pack(side='right')
 
+    def _tile_status_dlg(self, rid, number, cur_st, has_guest, refresh):
+        """Зміна статусу номера з плитки дашборда: Вільний / Прибирання / Ремонт / Блок."""
+        import datetime as _dts
+        from app.utils.db import query as _qst
+        if has_guest or cur_st in ('checkedin', 'occupied'):
+            messagebox.showwarning("Номер зайнятий",
+                f"{_rn(number)}: у номері є гість — спершу виселіть, потім міняйте статус.")
+            return
+        win = dlg_win(self, f"Статус: {_rn(number)}", "380x380")
+        f = card(win); f.pack(fill='both', expand=True, padx=12, pady=12)
+        lbl(f, f"🔧 {_rn(number)}", 15, True, C['accent']).pack(pady=(14, 2))
+        lbl(f, f"Зараз: {STATUS_UA.get(cur_st, cur_st)}", 12, color=STATUS_COLOR.get(cur_st, C['gray'])).pack(pady=(0, 10))
+        def _set(new_st):
+            if new_st == cur_st:
+                win.destroy(); return
+            try:
+                _qst("UPDATE rooms SET status=%s WHERE id=%s", (new_st, int(rid)), fetch=None)
+                _now = _dts.datetime.now()
+                try:
+                    _cl_append({'room': str(number), 'cleaner': '',
+                                'started': _now.strftime('%d.%m.%Y %H:%M'),
+                                'finished': '' if new_st == 'cleaning' else _now.strftime('%d.%m.%Y %H:%M'),
+                                'new_status': new_st, 'note': 'Зміна статусу з дашборда',
+                                'logged_at': _now.strftime('%d.%m.%Y %H:%M:%S')})
+                except Exception: pass
+                try: _invalidate_rooms_cache()
+                except Exception: pass
+            except Exception as e:
+                log_error("_tile_status_dlg", e)
+                messagebox.showerror("Помилка БД", str(e)); return
+            win.destroy()
+            try: refresh()
+            except Exception: pass
+        for txt, key, col in (("✅ Вільний", 'free', C['green']), ("🧹 Прибирання", 'cleaning', C['yellow']),
+                              ("🔧 Ремонт", 'repair', C['gray']), ("🔒 Блок", 'blocked', C['red'])):
+            btn(f, txt, lambda k=key: _set(k), col, 300, height=40).pack(padx=20, pady=4)
+        btn(f, "Скасувати", win.destroy, C['card2'], 300, height=34).pack(padx=20, pady=(8, 10))
+
     def _tile_click(self, r):
         """Клік по плитці номера на дашборді: заселити, виселити, продовжити,
         забронювати — ті самі діалоги, що й у шахматці."""
@@ -16078,8 +16116,8 @@ class DashboardFrame(tk.Frame):
         refresh = self._load_data_async
 
         if st in ('repair', 'blocked'):
-            messagebox.showinfo("Номер недоступний",
-                                f"{_rn(number)}: {STATUS_UA.get(st, st)}.\nЗмінити статус можна в шахматці.")
+            # Номер недоступний для заселення — єдина дія тут: змінити статус
+            self._tile_status_dlg(rid, number, st, False, refresh)
             return
 
         # Активне (заселене) та найближче заброньоване бронювання цього номера
@@ -16184,6 +16222,9 @@ class DashboardFrame(tk.Frame):
                 ("📋 Забронювати", _close_then(_new_booking), C['accent']),
                 ("✅ Одразу заселити", _close_then(_new_checkin), C['green']),
             ]
+        actions.append(("🔧 Змінити статус номера",
+                        _close_then(lambda: self._tile_status_dlg(rid, number, st, active_bid is not None, refresh)),
+                        '#8e5a2b'))
         actions.append(("✖ Закрити", win.destroy, C['card2']))
         for txt, cmd, color in actions:
             rr = ctk.CTkFrame(scroll, fg_color='transparent'); rr.pack(fill='x', pady=3)
