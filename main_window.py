@@ -117,7 +117,7 @@ import time as _time_mod
 import queue as _queue_mod
 import traceback as _tb_mod
 
-APP_VERSION = "1.9.9"  # Версія — змінюйте при кожному оновленні
+APP_VERSION = "2.0.0"  # Версія — змінюйте при кожному оновленні
 SYNC_INTERVAL = 60    # секунд між автосинхронізаціями
 
 # За рішенням: при збої зв'язку з сервером програма повинна показувати
@@ -16874,13 +16874,16 @@ class DashboardFrame(tk.Frame):
                     self._tile_ncols, self._tile_rows = cols, rows
                     self._grid_canvas.itemconfig(self._rf_win_id, width=W, height=rows * th)
 
-                    fcache = {}
+                    fcache = self.__dict__.setdefault('_fit_cache', {})
+                    _fonts = self.__dict__.setdefault('_fit_fonts', {})
                     def _fit(text, wrap_w, avail_h, sizes):
                         k_ = (text, wrap_w, avail_h, sizes)
                         if k_ in fcache: return fcache[k_]
                         res = sizes[-1]
                         for sz in sizes:
-                            f = _tkf.Font(family='Segoe UI', size=sz, weight='bold')
+                            f = _fonts.get(sz)
+                            if f is None:
+                                f = _fonts[sz] = _tkf.Font(family='Segoe UI', size=sz, weight='bold')
                             if _tile_lines_needed(f, text, wrap_w) * f.metrics('linespace') <= avail_h:
                                 res = sz; break
                         fcache[k_] = res
@@ -16928,8 +16931,16 @@ class DashboardFrame(tk.Frame):
             self._relayout_tiles = _relayout_tiles
 
             def _on_canvas_resize(e):
-                # Підлаштовуємо плитки під поточний розмір області (ширина І висота)
-                _relayout_tiles(e.width, e.height)
+                # Підлаштовуємо плитки під поточний розмір області (ширина І висота).
+                # Debounce: під час відкриття/зміни розміру вікна приходить серія Configure —
+                # перераховуємо розкладку один раз, коли розмір «осів».
+                try:
+                    _j = getattr(self, '_relayout_job', None)
+                    if _j: self.after_cancel(_j)
+                except Exception: pass
+                _w_, _h_ = e.width, e.height
+                try: self._relayout_job = self.after(70, lambda: _relayout_tiles(_w_, _h_))
+                except Exception: _relayout_tiles(_w_, _h_)
             self._grid_canvas.bind('<Configure>', _on_canvas_resize)
 
             # ── Overlay-банер над сіткою плиток (після побудови _rf) ────────
@@ -16961,6 +16972,8 @@ class DashboardFrame(tk.Frame):
                         self._grid_canvas.master, self._grid_canvas, overdue)
                 except Exception as _ove:
                     log_error("Dashboard: tile overlay", _ove)
+            try: self._ov_sig = tuple(sorted((str(b.get('room_number', '')), b.get('days_late', 0)) for b in (self._overdue_list or [])))
+            except Exception: self._ov_sig = None
             self.after(100, _build_tile_overlay)
 
             # Колесо миші: Shift+колесо = горизонталь, просто колесо = вертикаль у сітці
@@ -16995,11 +17008,23 @@ class DashboardFrame(tk.Frame):
             except Exception: pass
             # Оновлюємо плитки номерів
             _overdue_by_room2 = {str(b.get('room_number','')): b for b in self._overdue_list}
+            _tile_sig = getattr(self, '_tile_sig', None)
+            if _tile_sig is None: _tile_sig = self._tile_sig = {}
+            _tiles_changed = False
             for r in rooms:
                 rid = int(r.get('id', 0))
                 if rid in self._tile_refs:
                     cell, num_l, st_l = self._tile_refs[rid]
                     new_color = STATUS_COLOR.get(r['status'], C['gray'])
+                    # Оновлюємо плитку лише коли справді щось змінилось (менше навантаження й мигання)
+                    _ovx = _overdue_by_room2.get(str(r.get('number','')))
+                    _sig = (r.get('status'), str(r.get('number')), r.get('tile_dates', ''), r.get('tile_tip', ''),
+                            (_ovx.get('days_late', 0) if _ovx else None))
+                    try: cell._room = r
+                    except Exception: pass
+                    if _tile_sig.get(rid) == _sig:
+                        continue
+                    _tile_sig[rid] = _sig; _tiles_changed = True
                     try:
                         cell._room = r
                         cell.configure(bg=new_color)
@@ -17021,11 +17046,20 @@ class DashboardFrame(tk.Frame):
                             _tile_make_badge(self, cell, _ov2)
                     except Exception: pass
             # бейджі могли з'явитись/зникнути — перераховуємо розкладку, щоб назва плитки не накладалась на бейдж
+            if _tiles_changed:
+                try:
+                    self._tile_cols = None
+                    self._relayout_tiles(self._grid_canvas.winfo_width(), self._grid_canvas.winfo_height())
+                except Exception: pass
+            # Оновлюємо overlay — тільки якщо список прострочених змінився (інакше біжучий рядок «смикається»)
+            _ov_sig_new = tuple(sorted((str(b.get('room_number', '')), b.get('days_late', 0)) for b in (self._overdue_list or [])))
             try:
-                self._tile_cols = None
-                self._relayout_tiles(self._grid_canvas.winfo_width(), self._grid_canvas.winfo_height())
-            except Exception: pass
-            # Оновлюємо overlay
+                _ov_alive = bool(getattr(self, '_overdue_tile_overlay', None)) and self._overdue_tile_overlay.winfo_exists()
+            except Exception:
+                _ov_alive = False
+            if getattr(self, '_ov_sig', None) == _ov_sig_new and (_ov_alive or not _ov_sig_new):
+                return
+            self._ov_sig = _ov_sig_new
             if hasattr(self, '_overdue_tile_overlay'):
                 try:
                     if self._overdue_tile_overlay:
