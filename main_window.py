@@ -117,7 +117,7 @@ import time as _time_mod
 import queue as _queue_mod
 import traceback as _tb_mod
 
-APP_VERSION = "1.9.1"  # Версія — змінюйте при кожному оновленні
+APP_VERSION = "1.9.9"  # Версія — змінюйте при кожному оновленні
 SYNC_INTERVAL = 60    # секунд між автосинхронізаціями
 
 # За рішенням: при збої зв'язку з сервером програма повинна показувати
@@ -1296,6 +1296,33 @@ def _category_price_now(cat_id, fallback=0.0):
     except Exception:
         pass
     return float(fallback or 0)
+
+
+def _room_price_info(r):
+    """(вид, ціна, ціна_вихідних): вид = 'gazebo' (будні/вихідні), 'hour' (за годину — бані), 'night' (за ніч)."""
+    base = float((r or {}).get('base_price') or 0)
+    name = (str((r or {}).get('cat_name') or '') + ' ' + str((r or {}).get('number') or '')).lower()
+    hourly = False
+    try:
+        cid = int(_room_category_id(r))
+        hourly = bool(_category_price_map().get(cid, (0.0, False))[1])
+    except Exception:
+        cid = None
+    if hourly or any(k in name for k in ('баня', 'бані', 'баню', 'sauna', 'сауна', 'лазн')):
+        return ('hour', base, base)
+    if any(k in name for k in ('бесідк', 'беседк', 'альтанк', 'gazebo')):
+        wk = None
+        try: wk = _category_weekend_map().get(int(cid)) if cid is not None else None
+        except Exception: pass
+        return ('gazebo', base, float(wk) if wk else base)
+    return ('night', base, base)
+
+
+def _room_price_text(r):
+    k, b, w = _room_price_info(r)
+    if k == 'hour': return f"💰 Ціна за годину: {b:.0f}₴"
+    if k == 'gazebo': return f"💰 Будні: {b:.0f}₴   ·   Вихідні: {w:.0f}₴"
+    return f"💰 Ціна за ніч: {b:.0f}₴"
 
 
 def _night_price(cat_id, stored_price, night_date):
@@ -3557,6 +3584,10 @@ def _install_tree_grid(t, sb=None, hsb=None, cols=()):
             try: x0 = t.xview()[0]
             except Exception: x0 = 0
             allcols = list(t['columns'])
+            try:
+                _dc = list(t.cget('displaycolumns'))
+                if _dc and _dc != ['#all']: allcols = [c for c in _dc if c in allcols]
+            except Exception: pass
             tot = sum(int(t.column(c, 'width')) for c in allcols) or 1
             off = int(round(x0 * tot)); x = -off
             for c in allcols:
@@ -4158,9 +4189,10 @@ def _tile_overdue_texts(ov):
     return short, "\n".join(lines)
 
 
-def _dash_tip_bind(widget, get_text):
-    """Підказка біля віджета при наведенні (повний текст). get_text() викликається в момент показу."""
-    st = {'tip': None, 'job': None}
+def _dash_tip_bind(widget, get_text, shared=None):
+    """Підказка біля віджета при наведенні (повний текст). get_text() викликається в момент показу.
+    shared — спільний словник стану для кількох віджетів однієї плитки (щоб підказка не дублювалась)."""
+    st = shared if shared is not None else {'tip': None, 'job': None}
 
     def _hide(_e=None):
         j = st['job']
@@ -16764,7 +16796,17 @@ class DashboardFrame(tk.Frame):
                                 font=('Segoe UI', getattr(self, '_dt_sz', 8)), padx=0, pady=0)
                 cell._dt_lbl = dt_l
                 _tile_dt_place(dt_l)
-                _dash_tip_bind(dt_l, lambda c=cell: getattr(c, '_tip_text', ''))
+                def _tile_tip_full(c=cell):
+                    try:
+                        _t = _room_price_text(getattr(c, '_room', None) or {})
+                    except Exception:
+                        _t = ''
+                    _x = getattr(c, '_tip_text', '') or ''
+                    return (_t + ("\n" + _x if _x else '')) if _t else _x
+                _tip_state = {'tip': None, 'job': None}
+                for _tw in (cell, num_l, st_l, dt_l):
+                    try: _dash_tip_bind(_tw, _tile_tip_full, _tip_state)
+                    except Exception: pass
                 self._tile_order.append(rid)
                 # ── Клік по плитці → меню дій (заселити / виселити / продовжити / забронювати) ──
                 cell._room = r
@@ -31399,6 +31441,7 @@ class _BookableObjectFrame(tk.Frame):
             import tkinter as _tkm
             m = _tkm.Menu(self, tearoff=0)
             m.add_command(label="🖨 Бронювання", command=lambda: _print_tree_table(self.book_t, f"{self.TITLE} — бронювання", self.user))
+            m.add_command(label="🖨 Заселені", command=lambda: _print_tree_table(self.ci_t, f"{self.TITLE} — заселені", self.user))
             m.add_command(label="🖨 Список об'єктів", command=lambda: _print_tree_table(self.obj_t, f"{self.TITLE} — список", self.user))
             try: m.tk_popup(self.winfo_pointerx(), self.winfo_pointery())
             finally: m.grab_release()
@@ -31406,8 +31449,9 @@ class _BookableObjectFrame(tk.Frame):
         btn(tb, "🛎 Послуга", self._quick_add_service, C['accent'], 110).pack(side='right', padx=3, pady=8)
         btn(tb, "🔁 Статус", self._bof_status_dlg, C['green'], 110).pack(side='right', padx=3, pady=8)
         self._top_tab_btns = {}
-        for _tk, _tl in [('main', f"{self.OBJ_ICON} Головна"),('deposit','💛 Залог'),('services','🛎 Послуги')]:
-            _b = ctk.CTkButton(tb, text=_tl, width=110, height=30,
+        for _tk, _tl in reversed([('main', f"{self.OBJ_ICON} Головна"),('list','📋 Список'),('bookings','📅 Активні бронювання'),
+                                  ('checkedin','🛏 Заселені'),('deposit','💛 Залог'),('services','🛎 Послуги')]):
+            _b = ctk.CTkButton(tb, text=_tl, width=(190 if _tk=='bookings' else 104), height=30,
                                fg_color=C['accent'] if _tk=='main' else C['card2'],
                                text_color='white' if _tk=='main' else C['text2'],
                                corner_radius=6, font=('Segoe UI',11),
@@ -31602,12 +31646,17 @@ class _BookableObjectFrame(tk.Frame):
         lbl(rg, f"{self.OBJ_ICON}  {self.OBJ_LABEL}и — клік для дій", 12, True).pack(anchor='w', padx=12, pady=(8,4))
         self._bof_tiles_frame = ctk.CTkFrame(rg, fg_color='transparent'); self._bof_tiles_frame.pack(fill='x', padx=10, pady=(0,10))
         self._render_bof_tiles()
-        two = tk.Frame(main_panel, bg=C['bg']); two.pack(fill='both', expand=True, padx=15, pady=5)
-        two.columnconfigure(0, weight=3); two.columnconfigure(1, weight=2); two.rowconfigure(0, weight=1)
-        left = card(two); left.grid(row=0, column=0, padx=(0,5), sticky='nsew')
+        list_panel = tk.Frame(p, bg=C['bg']); self._tab_content_frames['list'] = list_panel
+        book_panel = tk.Frame(p, bg=C['bg']); self._tab_content_frames['bookings'] = book_panel
+        ci_panel   = tk.Frame(p, bg=C['bg']); self._tab_content_frames['checkedin'] = ci_panel
+        left = card(list_panel); left.pack(fill='both', expand=True, padx=15, pady=(15,5))
         lbl(left, f"📋  Список", 13, True).pack(anchor='w', padx=12, pady=(10,4))
-        ff,self.obj_t = mktree(left, ('chk','number','cat','status','price'), 16, [40,80,160,130,90])
-        for c,h in zip(('chk','number','cat','status','price'),('☐',self.OBJ_LABEL,'Категорія','Статус','Ціна')):
+        ff,self.obj_t = mktree(left, ('chk','price','number','wprice','cat','status'), 18, [40,150,240,150,200,160])
+        _k0 = _room_price_info(self._objects[0])[0] if self._objects else 'gazebo'
+        _hd = ('☐', {'gazebo': 'Ціна будні', 'hour': 'Ціна/год'}.get(_k0, 'Ціна/ніч'), self.OBJ_LABEL, 'Ціна вихідні', 'Категорія', 'Статус')
+        if _k0 != 'gazebo':
+            self.obj_t.configure(displaycolumns=('chk', 'price', 'number', 'cat', 'status'))
+        for c,h in zip(('chk','price','number','wprice','cat','status'),_hd):
             self.obj_t.heading(c, text=h)
         self.obj_t.column('chk', width=40, minwidth=40, stretch=False)
         self._bof_fill_list()
@@ -31623,13 +31672,19 @@ class _BookableObjectFrame(tk.Frame):
         btn(bf2,"🔒 Блок", lambda: self._bof_bulk('blocked'), C['red'], 90, height=30).pack(side='left', padx=2)
         btn(bf2,"🧹 Прибирання", lambda: self._bof_bulk('cleaning'), C['yellow'], 130, height=30).pack(side='left', padx=2)
         btn(bf2,"Зняти", lambda: self._bof_set_all(False), C['card2'], 70, height=30).pack(side='left', padx=2)
-        right = card(two); right.grid(row=0, column=1, sticky='nsew')
+        right = card(book_panel); right.pack(fill='both', expand=True, padx=15, pady=(15,5))
         lbl(right, "📅  Активні бронювання", 13, True).pack(anchor='w', padx=12, pady=(10,4))
-        ff2,self.book_t = mktree(right, ('room','guest','cin','cout','status'), 12, [65,120,85,85,85])
-        for c,h in zip(('room','guest','cin','cout','status'),(self.OBJ_LABEL[:4],'Гість','Заїзд','Виїзд','Статус')):
+        ff2,self.book_t = mktree(right, ('room','guest','cin','cout','status'), 18, [160,260,140,140,140])
+        for c,h in zip(('room','guest','cin','cout','status'),(self.OBJ_LABEL,'Гість','Заїзд','Виїзд','Статус')):
             self.book_t.heading(c, text=h)
         ff2.pack(fill='both', expand=True, padx=8, pady=(0,8))
         self.book_t.bind('<Double-1>', lambda e: self._booking_action())
+        cic = card(ci_panel); cic.pack(fill='both', expand=True, padx=15, pady=(15,5))
+        lbl(cic, f"🛏  Заселені — {self.TITLE}", 13, True).pack(anchor='w', padx=12, pady=(10,4))
+        ff3,self.ci_t = mktree(cic, ('room','guest','cin','cout','status'), 18, [160,260,140,140,140])
+        for c,h in zip(('room','guest','cin','cout','status'),(self.OBJ_LABEL,'Гість','Заїзд','Виїзд','Статус')):
+            self.ci_t.heading(c, text=h)
+        ff3.pack(fill='both', expand=True, padx=8, pady=(0,8))
         self._load_bookings()
 
         # ══ ЗАЛОГ ══
@@ -31758,7 +31813,7 @@ class _BookableObjectFrame(tk.Frame):
                 self._bof_stat_lbls[key] = v_lbl
 
     def _render_bof_tiles(self):
-        cols = min(len(self._objects), 8)
+        cols = min(len(self._objects), 7)
         if self._bof_tile_refs:
             for r in self._objects:
                 rid_ = r['id']
@@ -31773,11 +31828,19 @@ class _BookableObjectFrame(tk.Frame):
             for i,r in enumerate(self._objects):
                 color = STATUS_COLOR.get(r['status'], C['gray'])
                 rid_ = r['id']
-                c = ctk.CTkFrame(self._bof_tiles_frame, fg_color=color, corner_radius=8, width=100, height=62, cursor='hand2')
+                c = ctk.CTkFrame(self._bof_tiles_frame, fg_color=color, corner_radius=8, width=120, height=78, cursor='hand2')
                 c.grid(row=i//cols, column=i%cols, padx=3, pady=3); c.grid_propagate(False)
-                lbl(c, f"{self.OBJ_ICON} {r['number']}", 11, True, 'white').place(relx=0.5, rely=0.3, anchor='center')
+                lbl(c, f"{self.OBJ_ICON} {r['number']}", 11, True, 'white').place(relx=0.5, rely=0.2, anchor='center')
                 st_lbl = lbl(c, STATUS_UA.get(r['status'],'')[:8], 8, color='white')
-                st_lbl.place(relx=0.5, rely=0.72, anchor='center')
+                st_lbl.place(relx=0.5, rely=0.5, anchor='center')
+                try:
+                    _k, _base, _wk = _room_price_info(r)
+                    if _k == 'gazebo':
+                        lbl(c, f"будні {_base:.0f}₴", 8, True, 'white').place(relx=0.06, rely=0.82, anchor='w')
+                        lbl(c, f"вих. {_wk:.0f}₴", 8, True, 'white').place(relx=0.94, rely=0.82, anchor='e')
+                    else:
+                        lbl(c, f"{_base:.0f}₴/" + ('год' if _k == 'hour' else 'ніч'), 9, True, 'white').place(relx=0.5, rely=0.82, anchor='center')
+                except Exception: pass
                 self._bof_tile_refs[rid_] = (c, st_lbl)
                 def _click(e, rid=rid_): self._obj_action(rid)
                 c.bind('<Button-1>', _click)
@@ -31795,11 +31858,14 @@ class _BookableObjectFrame(tk.Frame):
             f" WHERE b.room_id IN ({','.join(['%s']*len(ids))}) AND b.status NOT IN ('checkedout','cancelled')"
             f" ORDER BY b.check_in", tuple(ids)) or []
         self.book_t.delete(*self.book_t.get_children())
+        if hasattr(self, 'ci_t'): self.ci_t.delete(*self.ci_t.get_children())
         for row in rows:
-            self.book_t.insert('','end', iid=row['id'], values=(
-                row['room'], row['guest'],
-                str(row['check_in']), str(row['check_out']),
-                STATUS_UA.get(row['status'], row['status'])))
+            vals = (row['room'], row['guest'], str(row['check_in']), str(row['check_out']),
+                    STATUS_UA.get(row['status'], row['status']))
+            if row['status'] != 'checkedin':
+                self.book_t.insert('','end', iid=row['id'], values=vals)
+            if row['status'] == 'checkedin' and hasattr(self, 'ci_t'):
+                self.ci_t.insert('','end', iid=f"ci{row['id']}", values=vals)
 
     def _rebuild(self):
         """Оновлює дані у фоновому потоці, потім оновлює UI."""
@@ -31903,11 +31969,16 @@ class _BookableObjectFrame(tk.Frame):
         t = self.obj_t
         self._bof_checked &= {str(r['id']) for r in self._objects}
         t.delete(*t.get_children())
+        try: _wmap = _category_weekend_map() or {}
+        except Exception: _wmap = {}
         for r in self._objects:
+            _k, _base, _wk = _room_price_info(r)
+            if _k == 'gazebo': _p1, _p2 = f"{_base:.0f}₴", f"{_wk:.0f}₴"
+            else: _p1, _p2 = f"{_base:.0f}₴/" + ('год' if _k == 'hour' else 'ніч'), ''
             t.insert('', 'end', iid=r['id'], values=(
                 '☑' if str(r['id']) in self._bof_checked else '☐',
-                f"{r['number']}", r.get('cat_name', '—'),
-                STATUS_UA.get(r.get('status', ''), ''), f"{float(r.get('base_price') or 0):.0f}₴"))
+                _p1, f"{r['number']}", _p2,
+                r.get('cat_name', '—'), STATUS_UA.get(r.get('status', ''), '')))
         self._bof_refresh_checks()
 
     def _bof_refresh_checks(self):
@@ -34044,9 +34115,9 @@ class ReportsFrame(tk.Frame):
             _sty_r.configure('Rev.Treeview.Heading', background=C['card2'],
                  foreground=C['accent'], font=('Segoe UI', 10, 'bold'))
             _sty_r.map('Rev.Treeview', background=[('selected', C['accent'])])
-            _rev_cols = ('dt','room','guest','category','amount','method','shift','note')
-            _rev_hdrs = ('Дата/час','Кімн.','Гість','Категорія','Сума','Метод','Зміна (хто)','Призначення')
-            _rev_ws   = (115, 80, 140, 120, 80, 90, 130, 200)
+            _rev_cols = ('dt','room','guest','category','cash','card','transfer','shift','note')
+            _rev_hdrs = ('Дата/час','Кімн.','Гість','Категорія','Готівка','Картка','Переказ','Зміна (хто)','Призначення')
+            _rev_ws   = (115, 80, 140, 120, 90, 90, 90, 130, 200)
             _tree_r = _ttk_rev.Treeview(_tf, columns=_rev_cols, show='headings',
                  style='Rev.Treeview', yscrollcommand=_vsb_r.set, xscrollcommand=_hsb_r.set)
             _vsb_r.config(command=_tree_r.yview)
@@ -34059,12 +34130,16 @@ class ReportsFrame(tk.Frame):
                  _tree_r.heading(col, text=head)
                  stretch = False   # без стиснення: загальна ширина = сума колонок → працює горизонтальна прокрутка
                  _tree_r.column(col, width=w, stretch=stretch,
-                     anchor='center' if col in ('amount','method','dt') else 'w', minwidth=60)
+                     anchor='center', minwidth=60)
             _tree_r.tag_configure('room_row', background='#1a3a2a', foreground='white')
             _tree_r.tag_configure('rest_row', background='#2d1f0e', foreground='white')
             _tree_r.tag_configure('other_row', background=C['card'])
             _tree_r.tag_configure('shift_hdr', background='#22315a', foreground='#ffd166',
                                   font=('Segoe UI', 10, 'bold'))
+            _tree_r.tag_configure('grand', background='#2b4a7a', foreground='white',
+                                  font=('Segoe UI', 10, 'bold'))
+            try: _install_tree_grid(_tree_r, _vsb_r, _hsb_r)
+            except Exception: pass
 
             # ── Розбивка за змінами: підсумки по кожній зміні ──
             def _rev_shift_key(r):
@@ -34098,8 +34173,10 @@ class ReportsFrame(tk.Frame):
                 _op = _rev_shift_opened(r)
                 _det = (f"{_t.get('n',0)} платежів · готівка {_t.get('cash',0):.0f}₴ · "
                         f"картка {_t.get('card',0):.0f}₴ · переказ {_t.get('transfer',0):.0f}₴")
+                _det = f"{_t.get('n',0)} платежів · разом {_t.get('sum',0):.0f}₴"
                 return (f"👤 {_title}", '', _rev_shift_name(r), (f"з {_op}" if _op else ''),
-                        f"{_t.get('sum',0):.0f}₴", '', _rev_shift_name(r), _det)
+                        f"{_t.get('cash',0):.0f}₴", f"{_t.get('card',0):.0f}₴", f"{_t.get('transfer',0):.0f}₴",
+                        _rev_shift_name(r), _det)
 
             _last_shift = object()
             for r in _pay_rows:
@@ -34111,16 +34188,22 @@ class ReportsFrame(tk.Frame):
                      dt_str = r['dt'].strftime('%d.%m %H:%M') if hasattr(r['dt'],'strftime') else str(r['dt'])[:16]
                  except Exception: dt_str = '—'
                  amt = float(r.get('amount') or 0)
-                 meth_ua = _METH_UA.get(str(r.get('method','')),'—')
+                 _mk = str(r.get('method') or '')
+                 _cells = {'cash': '', 'card': '', 'transfer': ''}
+                 _cells[_mk if _mk in _cells else 'cash'] = f'{amt:.0f}₴'
                  note = str(r.get('note') or '—')
                  is_rest = 'Ресторан' in note
                  is_room = any(x in note for x in ('заселенн','бронюванн','Аванс','Доплата','Оплата при'))
                  tag = 'rest_row' if is_rest else ('room_row' if is_room else 'other_row')
                  _tree_r.insert('', 'end', tags=(tag,), values=(
                      dt_str, str(r.get('room') or '—'), str(r.get('guest') or '—'),
-                     str(r.get('category') or '—'), f'{amt:.0f}₴', meth_ua,
+                     str(r.get('category') or '—'), _cells['cash'], _cells['card'], _cells['transfer'],
                      _rev_shift_name(r), note[:80],
                  ))
+            _tree_r.insert('', 'end', tags=('grand',), values=(
+                'ВСЬОГО', '', '', f'{len(_pay_rows)} записів',
+                f'{_cash_s:.0f}₴', f'{_card_s:.0f}₴', f'{_trans_s:.0f}₴',
+                f'Разом: {_total:.0f}₴', ''))
             # ── Автопідбір ширини колонок під вміст (щоб усе влазило) ──
             def _autofit_rev_cols(_tree=_tree_r, _cols=_rev_cols, _heads=_rev_hdrs, _frame=_tf):
                 try:
@@ -34182,18 +34265,20 @@ class ReportsFrame(tk.Frame):
                     if _skp != _last_pr:
                         _last_pr = _skp
                         _hv = _rev_hdr_values(r)
-                        _rows_pr.append([_hv[0], '', '', _hv[3], _hv[4], '', _hv[6], _hv[7]])
+                        _rows_pr.append([_hv[0], '', '', _hv[3], _hv[4], _hv[5], _hv[6], _hv[7], _hv[8]])
                     try:
                         _dts = r['dt'].strftime('%d.%m.%Y %H:%M') if hasattr(r['dt'], 'strftime') else str(r['dt'])[:16]
                     except Exception:
                         _dts = '—'
                     _amt = float(r.get('amount') or 0)
+                    _mkp = str(r.get('method') or '')
+                    _cp = {'cash': '', 'card': '', 'transfer': ''}
+                    _cp[_mkp if _mkp in _cp else 'cash'] = f'{_amt:.0f}₴'
                     _rows_pr.append([_dts, str(r.get('room') or '—'), str(r.get('guest') or '—'),
-                                      str(r.get('category') or '—'), f'{_amt:.0f}₴',
-                                      _METH_UA.get(str(r.get('method','')), '—'),
+                                      str(r.get('category') or '—'), _cp['cash'], _cp['card'], _cp['transfer'],
                                       _rev_shift_name(r),
                                       str(r.get('note') or '—')])
-                _totals_pr = ['РАЗОМ', '', '', '', f'{_total:.0f}₴', '', '', f'{len(_pay_rows)} записів']
+                _totals_pr = ['РАЗОМ', '', '', '', f'{_cash_s:.0f}₴', f'{_card_s:.0f}₴', f'{_trans_s:.0f}₴', f'Разом: {_total:.0f}₴', f'{len(_pay_rows)} записів']
                 _open_report_print(
                     "Звіт — Дохід",
                     f"{df.strftime('%d.%m.%Y')} — {dt.strftime('%d.%m.%Y')}  |  Дохід всього: {_total:.0f}₴  |  "
@@ -34513,7 +34598,7 @@ class ReportsFrame(tk.Frame):
             _sty_pay.configure('Pay.Treeview.Heading', background=C['card2'],
                 foreground=C['accent'], font=('Segoe UI', 10, 'bold'))
             _sty_pay.map('Pay.Treeview', background=[('selected', C['accent'])])
-            _pay_cols = ('dt','room','guest','method_ua','amount','shift','note')
+            _pay_cols = ('dt','room','guest','cash','card','transfer','shift','note')
             _pay_tv = _ttk_pay.Treeview(_tf_pay, columns=_pay_cols, show='headings',
                 style='Pay.Treeview', yscrollcommand=_vsb_pay.set, xscrollcommand=_hsb_pay.set)
             _vsb_pay.config(command=_pay_tv.yview)
@@ -34522,11 +34607,18 @@ class ReportsFrame(tk.Frame):
             _vsb_pay.grid(row=0, column=1, sticky='ns')
             _hsb_pay.grid(row=1, column=0, sticky='ew')
 
-            for _col, _hd, _w in zip(_pay_cols,
-                ['Дата/час','Кімната','Гість','Метод','Сума','Зміна (хто)','Призначення'],
-                [130, 90, 180, 90, 90, 140, 320]):
-                _pay_tv.heading(_col, text=_hd)
-                _pay_tv.column(_col, width=_w, minwidth=60)
+            _pay_hdrs = ['Дата/час','Кімната','Гість','Готівка','Картка','Переказ','Зміна (хто)','Призначення']
+            for _col, _hd, _w in zip(_pay_cols, _pay_hdrs, [130, 90, 180, 95, 95, 95, 140, 300]):
+                _pay_tv.heading(_col, text=_hd, anchor='center')
+                _pay_tv.column(_col, width=_w, minwidth=60, anchor='center')
+            _pay_tv.tag_configure('grand', background='#2b4a7a', foreground='white', font=('Segoe UI', 10, 'bold'))
+            try: _install_tree_grid(_pay_tv, _vsb_pay, _hsb_pay)
+            except Exception: pass
+            def _pay_cells(_m, _a):
+                _c = {'cash': '', 'card': '', 'transfer': ''}
+                _k = {'Готівка': 'cash', 'Картка': 'card', 'Переказ': 'transfer'}.get(_m, 'cash')
+                _c[_k] = f"{_a:+.0f}₴" if _a < 0 else f"{_a:.0f}₴"
+                return _c
 
             _pay_tv.tag_configure('income', background=C['card'])
             _pay_tv.tag_configure('income_alt', background=C['card2'])
@@ -34538,9 +34630,11 @@ class ReportsFrame(tk.Frame):
             # Підсумки по змінах
             _ptot = {}
             for _rp in _all_pay:
-                _t = _ptot.setdefault(_rp.get('shift_id'), {'n': 0, 'net': 0.0, 'in': 0.0, 'ref': 0.0})
+                _t = _ptot.setdefault(_rp.get('shift_id'), {'n': 0, 'net': 0.0, 'in': 0.0, 'ref': 0.0,
+                                                           'cash': 0.0, 'card': 0.0, 'transfer': 0.0})
                 _a = float(_rp.get('amount') or 0)
                 _t['n'] += 1; _t['net'] += _a
+                _t[{'Готівка': 'cash', 'Картка': 'card', 'Переказ': 'transfer'}.get(_rp.get('method_ua'), 'cash')] += _a
                 if _a >= 0: _t['in'] += _a
                 else: _t['ref'] += abs(_a)
             def _pay_hdr_vals(_rp):
@@ -34553,12 +34647,12 @@ class ReportsFrame(tk.Frame):
                     _os = 'з ' + _o.strftime('%d.%m %H:%M')
                 except Exception:
                     _os = ''
-                _l1 = [f"👤 {_nm}" if _k is not None else '👤 Без зміни', '', '', '',
-                       f"{_t.get('net',0):.0f}₴", _nm,
-                       f"{_t.get('n',0)} платежів · надійшло {_t.get('in',0):.0f}₴ · повернень {_t.get('ref',0):.0f}₴"]
+                _l1 = [f"👤 {_nm}" if _k is not None else '👤 Без зміни', '', '',
+                       f"{_t.get('cash',0):.0f}₴", f"{_t.get('card',0):.0f}₴", f"{_t.get('transfer',0):.0f}₴", _nm,
+                       f"{_t.get('n',0)} платежів · надійшло {_t.get('in',0):.0f}₴ · повернень {_t.get('ref',0):.0f}₴ · разом {_t.get('net',0):.0f}₴"]
                 if _k is None:
                     return [_l1]
-                return [_l1, [f"     зміна #{_k}", '', _os, '', '', '', '']]
+                return [_l1, [f"     зміна #{_k}", '', _os, '', '', '', '', '']]
             _last_pk = object()
             for _i, _rp in enumerate(_all_pay):
                 if _rp.get('shift_id') != _last_pk:
@@ -34579,18 +34673,23 @@ class ReportsFrame(tk.Frame):
                     _amt_str = f"+{_amt:.0f}₴"
                 _dt_val = _rp.get('dt')
                 _dt_str = str(_dt_val)[:16] if _dt_val else '—'
+                _pc = _pay_cells(_rp.get('method_ua', ''), _amt)
                 _pay_tv.insert('', 'end', tags=(_tag,), values=[
                     _dt_str,
                     _rp.get('room','—'),
                     _rp.get('guest','—'),
-                    _rp.get('method_ua','—'),
-                    _amt_str,
+                    _pc['cash'], _pc['card'], _pc['transfer'],
                     str(_rp.get('shift_name') or '—'),
                     _note[:60],
                 ])
-            _tv_autofit_scroll(_pay_tv, _pay_cols,
-                ['Дата/час','Кімната','Гість','Метод','Сума','Зміна (хто)','Призначення'],
-                _tf_pay, wide_col='note')
+            _gs = {'cash': 0.0, 'card': 0.0, 'transfer': 0.0}
+            for _rp in _all_pay:
+                _gs[{'Готівка': 'cash', 'Картка': 'card', 'Переказ': 'transfer'}.get(_rp.get('method_ua'), 'cash')] += float(_rp.get('amount') or 0)
+            _grand_pay = ['ВСЬОГО', '', f"{len(_all_pay)} записів", f"{_gs['cash']:.0f}₴", f"{_gs['card']:.0f}₴",
+                          f"{_gs['transfer']:.0f}₴", '',
+                          f"Надійшло {_total_in:.0f}₴ · Повернено {_total_ref:.0f}₴ · Разом {_total_in-_total_ref:.0f}₴"]
+            _pay_tv.insert('', 'end', tags=('grand',), values=_grand_pay)
+            _tv_autofit_scroll(_pay_tv, _pay_cols, _pay_hdrs, _tf_pay, wide_col='note')
             try: _single_page_scroll(_pay_tv, _tf_pay, self._canvas)
             except Exception as _e_sp3: log_error('payments single scroll', _e_sp3)
             rows = []; cols = []; headers = []; widths = []  # вже відрендерили вручну
@@ -34602,13 +34701,14 @@ class ReportsFrame(tk.Frame):
                         _last_pp = _rp.get('shift_id')
                         _rows_pr.extend(_pay_hdr_vals(_rp))
                     _amt = float(_rp.get('amount') or 0)
+                    _pc = _pay_cells(_rp.get('method_ua', ''), _amt)
                     _rows_pr.append([str(_rp.get('dt') or '—')[:16], _rp.get('room','—'), _rp.get('guest','—'),
-                                      _rp.get('method_ua','—'), f"{_amt:.0f}₴",
+                                      _pc['cash'], _pc['card'], _pc['transfer'],
                                       str(_rp.get('shift_name') or '—'), str(_rp.get('note') or '—')])
                 _open_report_print(
                     "Звіт — Платежі",
                     f"{df.strftime('%d.%m.%Y')} — {dt.strftime('%d.%m.%Y')}  |  Надійшло: {_total_in:.0f}₴  |  Повернено: {_total_ref:.0f}₴",
-                    ['Дата/час','Кімната','Гість','Метод','Сума','Зміна (хто)','Призначення'], _rows_pr)
+                    list(_pay_hdrs), _rows_pr, _grand_pay)
             self._do_print_report_fn = _print_payments_report
             return
         elif rt=='Заїзди':
@@ -34880,8 +34980,48 @@ class ReportsFrame(tk.Frame):
         tree.tag_configure('odd',  background=C['card'])
         tree.tag_configure('even', background=C['card2'])
         tree.tag_configure('shift_hdr', background='#22315a', foreground='#ffd166')
+        tree.tag_configure('grand', background='#2b4a7a', foreground='white')
+        _grand_row = None
+        if rt == 'Завантаженість':
+            _ord = {'Заселений': 0, 'Заброньований': 1, 'Прибирання': 2, 'Ремонт': 3, 'Вільний': 4}
+            def _nk(x):
+                import re as _re_n
+                return [int(t) if t.isdigit() else t for t in _re_n.split(r'(\d+)', str(x.get('number', '')))]
+            rows = sorted(rows, key=lambda x: (_ord.get(x.get('status_ua', ''), 9), _nk(x)))
+            _cnt = {}
+            for _r_ in rows: _cnt[_r_.get('status_ua', '—')] = _cnt.get(_r_.get('status_ua', '—'), 0) + 1
+            def _sum_(k, grp=None):
+                return sum(float(x.get(k) or 0) for x in rows if grp is None or x.get('status_ua') == grp)
+            _grand_row = ['ВСЬОГО', f"{len(rows)} номерів", '', f"{_sum_('stays'):.0f}", f"{_sum_('nights'):.0f}",
+                          f"{_sum_('revenue'):.0f}₴", '', '']
+        elif rt in ('Заїзди', 'Виїзди') and rows:
+            def _s2(k): return sum(float(x.get(k) or 0) for x in rows)
+            def _nights(x):
+                v = x.get('nights')
+                try: return float(getattr(v, 'days', v) or 0)
+                except Exception: return 0.0
+            _tn = sum(_nights(x) for x in rows)
+            _grand_row = []
+            for c in cols:
+                if c == cols[0]: _grand_row.append('ВСЬОГО')
+                elif c == 'guest_name': _grand_row.append(f"{len(rows)} {'заїздів' if rt=='Заїзди' else 'виїздів'}")
+                elif c == 'nights': _grand_row.append(f"{_tn:.0f}")
+                elif c in ('total', 'paid', 'debt'): _grand_row.append(f"{_s2(c):.0f}₴")
+                else: _grand_row.append('')
         _last_sid_g = object()
+        _last_occ = object()
         for i, r in enumerate(rows):
+            if rt == 'Завантаженість' and r.get('status_ua') != _last_occ:
+                _last_occ = r.get('status_ua'); _g_ = _last_occ
+                _gv = []
+                for c in cols:
+                    if c == 'number': _gv.append(f"▼ {_g_}")
+                    elif c == 'category': _gv.append(f"{_cnt.get(_g_, 0)} номерів")
+                    elif c == 'stays': _gv.append(f"{_sum_('stays', _g_):.0f}")
+                    elif c == 'nights': _gv.append(f"{_sum_('nights', _g_):.0f}")
+                    elif c == 'revenue': _gv.append(f"{_sum_('revenue', _g_):.0f}₴")
+                    else: _gv.append('')
+                tree.insert('', 'end', values=_gv, tags=('shift_hdr',))
             if _grouped and r.get('_sid') != _last_sid_g:
                 _last_sid_g = r.get('_sid')
                 for _hv in _shift_hdr_rows(cols, r, _agg_g, _sum_col_g):
@@ -34900,6 +35040,8 @@ class ReportsFrame(tk.Frame):
             else:
                 _row_tag = 'odd' if i % 2 == 0 else 'even'
             tree.insert('','end',values=vals,tags=(_row_tag,))
+        if _grand_row:
+            tree.insert('', 'end', values=_grand_row, tags=('grand',))
         ff.pack(fill='both',expand=True)
         try:
             _tv_autofit_scroll(tree, list(cols), list(headers), ff, wide_col=list(cols)[-1])
@@ -34932,7 +35074,19 @@ class ReportsFrame(tk.Frame):
         def _print_this_generic():
             plain_rows = []
             _last_pg = object()
+            _last_og = object()
             for r in rows:
+                if rt == 'Завантаженість' and r.get('status_ua') != _last_og:
+                    _last_og = r.get('status_ua')
+                    _hv2 = []
+                    for c in cols:
+                        if c == 'number': _hv2.append(f"▼ {_last_og}")
+                        elif c == 'category': _hv2.append(f"{_cnt.get(_last_og, 0)} номерів")
+                        elif c == 'stays': _hv2.append(f"{_sum_('stays', _last_og):.0f}")
+                        elif c == 'nights': _hv2.append(f"{_sum_('nights', _last_og):.0f}")
+                        elif c == 'revenue': _hv2.append(f"{_sum_('revenue', _last_og):.0f}₴")
+                        else: _hv2.append('')
+                    plain_rows.append(_hv2)
                 if _grouped and r.get('_sid') != _last_pg:
                     _last_pg = r.get('_sid')
                     plain_rows.extend(_shift_hdr_rows(cols, r, _agg_g, _sum_col_g))
@@ -34946,7 +35100,7 @@ class ReportsFrame(tk.Frame):
                 plain_rows.append(cells)
             self._print_table_generic(
                 f"{rt}", f"{df.strftime('%d.%m.%Y')} — {dt.strftime('%d.%m.%Y')}  |  Записів: {len(rows)}",
-                headers, plain_rows)
+                headers, plain_rows, _grand_row)
         self._do_print_report_fn = _print_this_generic
 
     def _print_table_generic(self, title, subtitle, headers, rows_as_lists, totals_row=None):
