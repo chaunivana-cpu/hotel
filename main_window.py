@@ -117,7 +117,7 @@ import time as _time_mod
 import queue as _queue_mod
 import traceback as _tb_mod
 
-APP_VERSION = "1.8.8"  # Версія — змінюйте при кожному оновленні
+APP_VERSION = "1.9.1"  # Версія — змінюйте при кожному оновленні
 SYNC_INTERVAL = 60    # секунд між автосинхронізаціями
 
 # За рішенням: при збої зв'язку з сервером програма повинна показувати
@@ -5231,6 +5231,7 @@ def _print_tree_table(tree, title, user=None):
         disp = list(tree.cget('displaycolumns'))
         if not disp or disp == ['#all'] or disp == ('#all',): disp = cols_all
         else: disp = [c for c in disp if c in cols_all]
+        disp = [c for c in disp if c != 'chk']   # колонка-галочка не друкується
         idx = [cols_all.index(c) for c in disp]
         headers = [str(tree.heading(c, 'text')) for c in disp]
         rows = []
@@ -17126,6 +17127,7 @@ class CleaningFrame(tk.Frame):
         tb=ctk.CTkFrame(self,fg_color=C['card']); tb.pack(fill='x',padx=15,pady=(15,5))
         lbl(tb,"🧹  Журнал прибирань",18,True).pack(side='left',padx=15,pady=12)
         refresh_btn(tb, self._rebuild, side='right', padx=10, pady=10)
+        btn(tb,"🖨 Друк",lambda:_print_tree_table(self.clean_t,"Журнал прибирань",self.user),C['card2'],110).pack(side='right',padx=4,pady=10)
         btn(tb,"📊 Звіт",self._cleaners_report_dlg,C['green'],120).pack(side='right',padx=4,pady=10)
         btn(tb,"✏️ Статус номера",self._change_status_dlg,C['accent'],160).pack(side='right',padx=4,pady=10)
         btn(tb,"🧹 Нове прибирання",self._cleaning_dlg,C['yellow'],170).pack(side='right',padx=4,pady=10)
@@ -18100,16 +18102,16 @@ class RoomsFrame(tk.Frame):
         # Масова зміна статусу для номерів, відмічених галочками
         self._checked = set()
         btn(hf,"Зняти вибір",lambda: self._set_all_checked(False),C['card2'],110,height=28).pack(side='right',padx=(4,0))
-        btn(hf,"🧹 Прибирання",lambda: self._bulk_room_status('cleaning'),C['yellow'],130,height=28).pack(side='right',padx=3)
-        btn(hf,"🔒 Блок",lambda: self._bulk_room_status('blocked'),C['red'],90,height=28).pack(side='right',padx=3)
-        btn(hf,"🔧 Ремонт",lambda: self._bulk_room_status('repair'),C['gray'],100,height=28).pack(side='right',padx=3)
-        btn(hf,"✅ Вільний",lambda: self._bulk_room_status('free'),C['green'],100,height=28).pack(side='right',padx=3)
+        btn(hf,"🖨 Друк",self._print_room_map,C['card2'],100,height=28).pack(side='right',padx=3)
+        btn(hf,"✖",self._reset_map_date,C['card2'],34,height=28).pack(side='right',padx=(0,3))
+        self._map_date_btn = btn(hf,"📅 Станом на: сьогодні",self._pick_map_date,C['accent'],190,height=28)
+        self._map_date_btn.pack(side='right',padx=3)
         self._chk_lbl = lbl(hf,"Вибрано: 0",11,True,C['text2']); self._chk_lbl.pack(side='right',padx=10)
 
         # Кольорові теги для статусів
         _map_cols  = ['chk','room','cat','floor','status','price']
         _map_heads = ['☐','Кімн.','Категорія','Пов.','Статус','Ціна/ніч']
-        _map_widths= [40, 100, 160, 50, 110, 80]
+        _map_widths= [40, 100, 160, 50, 210, 80]
         _twrap = tk.Frame(rg, bg=C['card']); _twrap.pack(fill='both', expand=True, padx=10, pady=(0,8))
         _th = tk.Scrollbar(_twrap, orient='horizontal')
         _th.pack(side='bottom', fill='x')
@@ -18137,6 +18139,8 @@ class RoomsFrame(tk.Frame):
             self._map_tree.tag_configure(_st, background=_bg, foreground=_fg)
         self._map_tree.pack(side='left', fill='both', expand=True)
         _th.pack(side='bottom', fill='x')
+        try: _install_tree_grid(self._map_tree, _tv, _th)
+        except Exception: pass
         # Клік на рядок → дія з номером
         def _map_click(e):
             # клік по колонці з галочкою не відкриває вікно дій
@@ -18703,6 +18707,23 @@ class RoomsFrame(tk.Frame):
                 lbl(c,lt,9,color='white').pack(pady=(0,3))
                 self._stat_lbls[key]=v_lbl
 
+    def _pick_map_date(self):
+        from datetime import date as _d
+        try:
+            _pick_date_popup(self._map_date_btn, getattr(self, '_map_date', None) or _d.today(),
+                             lambda d: (setattr(self, '_map_date', d), self._render_tiles(getattr(self, '_rooms_cache', []))))
+        except Exception as e: log_error("rooms map date", e)
+
+    def _reset_map_date(self):
+        self._map_date = None
+        self._render_tiles(getattr(self, '_rooms_cache', []))
+
+    def _print_room_map(self):
+        from datetime import date as _d
+        md = getattr(self, '_map_date', None)
+        ttl = "Карта номерів — " + (md.strftime('%d.%m.%Y') if md else _d.today().strftime('%d.%m.%Y'))
+        _print_tree_table(self._map_tree, ttl, self.user)
+
     def _render_tiles(self, rooms):
         """Заповнює таблицю-карту номерів кольоровими рядками за статусом."""
         if not hasattr(self, '_map_tree'): return
@@ -18716,16 +18737,49 @@ class RoomsFrame(tk.Frame):
         _ids_now = {str(r['id']) for r in rooms}
         if hasattr(self, '_checked'):
             self._checked &= _ids_now
+        # ── Режим «станом на дату» ──
+        from datetime import date as _dtoday
+        _md = getattr(self, '_map_date', None)
+        _by_room = {}
+        try:
+            if getattr(self, '_map_date_btn', None) is not None:
+                self._map_date_btn.configure(text="📅 Станом на: " + (_md.strftime('%d.%m.%Y') if _md else "сьогодні"))
+        except Exception: pass
+        if _md and _md != _dtoday.today():
+            try:
+                from app.utils.db import query as _qd
+                _bk = _qd("""SELECT b.room_id, b.status, COALESCE(g.name,'') AS gn
+                             FROM bookings b LEFT JOIN guests g ON g.id=b.guest_id
+                             WHERE b.status IN ('confirmed','checkedin','checkedout')
+                               AND b.check_in <= %s
+                               AND (b.check_out > %s OR (b.status='checkedin' AND %s <= CURRENT_DATE))
+                             ORDER BY b.check_in""", (_md, _md, _md), fetch='all') or []
+                for x in _bk:
+                    try: rid_b, st_b, gn_b = x['room_id'], x['status'], x['gn']
+                    except Exception: rid_b, st_b, gn_b = x[0], x[1], x[2]
+                    _by_room[int(rid_b)] = (st_b, gn_b)
+            except Exception as e:
+                log_error("rooms map by date", e)
         for r in rooms:
             rid_ = r['id']
             st = r.get('status', 'free')
+            _extra = ''
+            if _md and _md != _dtoday.today():
+                bk = _by_room.get(int(rid_))
+                if bk:
+                    st = 'confirmed' if bk[0] == 'confirmed' else 'checkedin'
+                    _extra = f" — {bk[1].split()[0]}" if bk[1] else ''
+                elif st in ('repair', 'blocked'):
+                    pass
+                else:
+                    st = 'free'
             tag = _status_tag.get(st, 'free')
             self._map_tree.insert('', 'end', iid=str(rid_), tags=(tag,), values=(
                 '☑' if str(rid_) in getattr(self, '_checked', set()) else '☐',
                 f"{_rn(r['number'])}",
                 r.get('cat_name', '—'),
                 r.get('floor', 1),
-                STATUS_UA.get(st, st),
+                STATUS_UA.get(st, st) + _extra,
                 f"{float(r.get('base_price') or 0):.0f}₴"
             ))
         try: self._refresh_checks()
@@ -21222,7 +21276,85 @@ class ChessFrame(tk.Frame):
             command=self._on_room_type_filter_change)
         self.room_type_menu.pack(side='left', pady=8)
         refresh_btn(tb, lambda: self.after(0, self._load_data_async), size=40, side='right', padx=8, pady=6)
+        # ── Дата (календар) і пошук ──
+        self._date_btn = btn(tb, "📅 " + self.start.strftime('%d.%m.%Y'), self._pick_start_date, C['card2'], 130)
+        self._date_btn.pack(side='right', padx=3, pady=8)
+        self._srch_var = ctk.StringVar()
+        _se = ctk.CTkEntry(tb, textvariable=self._srch_var, width=170, height=32,
+                           placeholder_text="🔍 Гість / номер / тел.", font=('Segoe UI', 11))
+        _se.pack(side='right', padx=3, pady=8)
+        _se.bind('<Return>', lambda e: self._search_booking())
         self.tb = tb
+
+    def _pick_start_date(self):
+        try:
+            _pick_date_popup(self._date_btn, self.start, lambda d: (setattr(self, 'start', d), self._redraw()))
+        except Exception as e:
+            log_error("chess pick date", e)
+
+    def _search_booking(self):
+        """Пошук броні за гостем / номером кімнати / телефоном — по всій БД; вибір переносить шахматку на дату."""
+        q = (self._srch_var.get() or '').strip()
+        if len(q) < 2: return
+        import threading
+        def _bg():
+            rows = []
+            try:
+                from app.utils.db import query as _qq
+                like = f"%{q}%"
+                rows = _qq("""SELECT b.id, COALESCE(g.name,'—') AS gn, COALESCE(r.number,'—') AS rn,
+                                      b.check_in, b.check_out, b.status
+                               FROM bookings b
+                               LEFT JOIN guests g ON g.id=b.guest_id
+                               LEFT JOIN rooms r ON r.id=b.room_id
+                               WHERE (g.name ILIKE %s OR r.number ILIKE %s OR g.phone ILIKE %s)
+                                 AND COALESCE(b.status,'') NOT IN ('cancelled','canceled')
+                               ORDER BY b.check_in DESC LIMIT 60""", (like, like, like), fetch='all') or []
+            except Exception as e:
+                log_error("chess search", e)
+            self.after(0, lambda: self._show_search_results(q, rows))
+        threading.Thread(target=_bg, daemon=True).start()
+
+    def _show_search_results(self, q, rows):
+        import tkinter as _tk
+        def _g(r, k, i):
+            try: return r[k]
+            except Exception: return r[i]
+        if not rows:
+            from tkinter import messagebox
+            messagebox.showinfo("Пошук", f"Нічого не знайдено за «{q}»"); return
+        top = ctk.CTkToplevel(self); top.title(f"Пошук: {q}"); top.configure(fg_color=C['bg'])
+        W, H = 620, 420
+        try:
+            top.geometry(f"{W}x{H}+{(top.winfo_screenwidth()-W)//2}+{(top.winfo_screenheight()-H)//2}")
+            top.transient(self.winfo_toplevel())
+        except Exception: pass
+        lbl(top, f"Знайдено: {len(rows)} — двічі клікніть, щоб показати в шахматці", 12, color=C['text2']).pack(padx=14, pady=(12, 6), anchor='w')
+        ff, tv = mktree(top, ('guest', 'room', 'cin', 'cout', 'st'), 12, [220, 90, 100, 100, 90])
+        for c_, h_ in zip(('guest', 'room', 'cin', 'cout', 'st'), ('Гість', 'Номер', 'Заїзд', 'Виїзд', 'Статус')):
+            tv.heading(c_, text=h_)
+        ST = {'checkedin': 'заселений', 'confirmed': 'бронь', 'checkedout': 'виселений'}
+        data = {}
+        for r in rows:
+            st = str(_g(r, 'status', 5) or '')
+            iid = tv.insert('', 'end', values=(_g(r, 'gn', 1), _g(r, 'rn', 2), str(_g(r, 'check_in', 3))[:10],
+                                               str(_g(r, 'check_out', 4))[:10], ST.get(st, st)))
+            data[iid] = (_g(r, 'id', 0), _g(r, 'check_in', 3))
+        ff.pack(fill='both', expand=True, padx=12, pady=(0, 12))
+        def _go(*_):
+            sel = tv.selection()
+            if not sel: return
+            bid, cin = data[sel[0]]
+            import datetime as _dd
+            try:
+                d0 = cin if isinstance(cin, _dd.date) else _dd.date.fromisoformat(str(cin)[:10])
+            except Exception: return
+            self._hl_bid = bid
+            self.start = d0 - _dd.timedelta(days=1)
+            top.destroy(); self._redraw()
+        tv.bind('<Double-1>', _go); tv.bind('<Return>', _go)
+        try: top.after(150, lambda: (top.lift(), top.focus_force()))
+        except Exception: pass
 
     def _on_room_type_filter_change(self, value):
         self._room_type_filter = value
@@ -21253,9 +21385,13 @@ class ChessFrame(tk.Frame):
         return True
 
     def _shift(self,d): self.start+=timedelta(days=d); self._redraw()
-    def _today(self):   self.start=date.today();       self._redraw()
+    def _today(self):   self.start=date.today(); self._hl_bid=None; self._redraw()
 
     def _redraw(self):
+        try:
+            if getattr(self, '_date_btn', None) is not None:
+                self._date_btn.configure(text="📅 " + self.start.strftime('%d.%m.%Y'))
+        except Exception: pass
         # Знищуємо банер перед перемалюванням (canvas_area знищить _draw)
         if hasattr(self, '_chess_overdue_banner'):
             try: self._chess_overdue_banner.destroy()
@@ -21607,6 +21743,11 @@ class ChessFrame(tk.Frame):
             # (ще не заселені) — блакитним/синім, як на дашборді.
             color=C['red'] if b['status']=='checkedin' else C['accent']
             canvas.create_rectangle(x1,y1,x2,y2,fill=color,outline='')
+            try:
+                _hb = getattr(self, '_hl_bid', None)
+                if _hb is not None and str(b.get('id') or b.get('booking_id')) == str(_hb):
+                    canvas.create_rectangle(x1-1,y1-1,x2+1,y2+1,fill='',outline='#ffd400',width=3)
+            except Exception: pass
             if x2-x1>20:
                 name=(b.get('guest_name') or '').split()[0]
                 _debt=float(b.get('debt') or 0)
@@ -31254,6 +31395,14 @@ class _BookableObjectFrame(tk.Frame):
         tb = ctk.CTkFrame(self, fg_color=C['card']); tb.pack(fill='x', padx=15, pady=(15,5))
         lbl(tb, f"{self.OBJ_ICON}  {self.TITLE}", 18, True).pack(side='left', padx=15, pady=12)
         refresh_btn(tb, self._rebuild, side='right', padx=10, pady=10)
+        def _bof_print_menu(_b=None):
+            import tkinter as _tkm
+            m = _tkm.Menu(self, tearoff=0)
+            m.add_command(label="🖨 Бронювання", command=lambda: _print_tree_table(self.book_t, f"{self.TITLE} — бронювання", self.user))
+            m.add_command(label="🖨 Список об'єктів", command=lambda: _print_tree_table(self.obj_t, f"{self.TITLE} — список", self.user))
+            try: m.tk_popup(self.winfo_pointerx(), self.winfo_pointery())
+            finally: m.grab_release()
+        btn(tb, "🖨 Друк ▾", _bof_print_menu, C['card2'], 110).pack(side='right', padx=3, pady=8)
         btn(tb, "🛎 Послуга", self._quick_add_service, C['accent'], 110).pack(side='right', padx=3, pady=8)
         btn(tb, "🔁 Статус", self._bof_status_dlg, C['green'], 110).pack(side='right', padx=3, pady=8)
         self._top_tab_btns = {}
@@ -37705,6 +37854,7 @@ class VisitorsFrame(tk.Frame):
         tb = ctk.CTkFrame(self, fg_color=C['card']); tb.pack(fill='x', padx=15, pady=(15,5))
         lbl(tb, "👥  Відвідувачі", 18, True).pack(side='left', padx=15, pady=12)
         refresh_btn(tb, self._load, side='left', padx=4, pady=10)
+        btn(tb, "🖨 Друк", lambda: _print_tree_table(self._tree, "Відвідувачі", self.user), C['card2'], 110, height=30).pack(side='right', padx=10)
 
         # ── Фільтр дат + пошук (як в інших вкладках) ──
         flt = ctk.CTkFrame(self, fg_color=C['card']); flt.pack(fill='x', padx=15, pady=3)
