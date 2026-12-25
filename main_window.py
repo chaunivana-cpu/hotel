@@ -117,7 +117,7 @@ import time as _time_mod
 import queue as _queue_mod
 import traceback as _tb_mod
 
-APP_VERSION = "1.8.1"  # Версія — змінюйте при кожному оновленні
+APP_VERSION = "1.8.8"  # Версія — змінюйте при кожному оновленні
 SYNC_INTERVAL = 60    # секунд між автосинхронізаціями
 
 # За рішенням: при збої зв'язку з сервером програма повинна показувати
@@ -3534,7 +3534,75 @@ def mktree(parent, cols, h=8, widths=None):
     f.grid_columnconfigure(0, weight=1)
     # 🔧 ВИПРАВЛЕННЯ: Запобігти автоматичному скролюванню вниз
     t._prevent_auto_scroll = True
+    _install_tree_grid(t, sb, hsb, cols)
     return f, t
+
+
+def _install_tree_grid(t, sb=None, hsb=None, cols=()):
+    """Чіткі лінії таблиці: межі стовпчиків і рядків (тонкі смужки поверх Treeview)."""
+    LINE = '#3f4a70'
+    state = {'w': [], 'job': None}
+
+    def _draw():
+        state['job'] = None
+        try:
+            if not t.winfo_exists(): return
+            for w in state['w']:
+                try: w.destroy()
+                except Exception: pass
+            state['w'] = []
+            H, Wd = t.winfo_height(), t.winfo_width()
+            if H < 20 or Wd < 20: return
+            # вертикальні: за видимими межами стовпчиків (з урахуванням горизонтальної прокрутки)
+            try: x0 = t.xview()[0]
+            except Exception: x0 = 0
+            allcols = list(t['columns'])
+            tot = sum(int(t.column(c, 'width')) for c in allcols) or 1
+            off = int(round(x0 * tot)); x = -off
+            for c in allcols:
+                x += int(t.column(c, 'width'))
+                if 0 < x < Wd:
+                    f = tk.Frame(t, bg=LINE); f.place(x=x - 1, y=0, width=1, height=H); state['w'].append(f)
+            # горизонтальні: під кожним видимим рядком
+            kids = t.get_children('')
+            n = 0
+            for iid in kids:
+                bb = t.bbox(iid)
+                if not bb: continue
+                if n == 0:
+                    f = tk.Frame(t, bg=LINE); f.place(x=0, y=max(bb[1] - 1, 0), width=Wd, height=1); state['w'].append(f)
+                f = tk.Frame(t, bg=LINE); f.place(x=0, y=bb[1] + bb[3] - 1, width=Wd, height=1); state['w'].append(f)
+                n += 1
+                if n > 400: break
+        except Exception:
+            pass
+
+    def _sched(*_a):
+        if state['job'] is None:
+            try: state['job'] = t.after(40, _draw)
+            except Exception: pass
+
+    # прокрутка та зміна розміру
+    try:
+        ys = t.cget('yscrollcommand'); xs = t.cget('xscrollcommand')
+        if sb is not None:
+            t.configure(yscrollcommand=lambda a_, b_: (sb.set(a_, b_), _sched()))
+        if hsb is not None:
+            t.configure(xscrollcommand=lambda a_, b_: (hsb.set(a_, b_), _sched()))
+    except Exception: pass
+    t.bind('<Configure>', _sched, add='+')
+    t.bind('<Map>', _sched, add='+')
+    # зміна даних
+    for name in ('insert', 'delete', 'move', 'detach'):
+        try:
+            orig = getattr(t, name)
+            def _mk(orig):
+                def wrapped(*a, **k):
+                    r = orig(*a, **k); _sched(); return r
+                return wrapped
+            setattr(t, name, _mk(orig))
+        except Exception: pass
+    t._grid_redraw = _sched
 
 
 
@@ -5153,6 +5221,32 @@ def _build_report_html_a4(title, subtitle, headers, rows, totals_row=None, row_c
   <div class="no-print"><button onclick="window.print()">🖨️ Друкувати (A4)</button></div>
 </div>
 </body></html>"""
+
+def _print_tree_table(tree, title, user=None):
+    """Друк того, що зараз видно в таблиці (Treeview): видимі стовпчики, відфільтровані рядки."""
+    from tkinter import messagebox as _mb
+    import datetime as _dpt
+    try:
+        cols_all = list(tree['columns'])
+        disp = list(tree.cget('displaycolumns'))
+        if not disp or disp == ['#all'] or disp == ('#all',): disp = cols_all
+        else: disp = [c for c in disp if c in cols_all]
+        idx = [cols_all.index(c) for c in disp]
+        headers = [str(tree.heading(c, 'text')) for c in disp]
+        rows = []
+        for iid in tree.get_children(''):
+            v = list(tree.item(iid, 'values'))
+            if not any(str(x).strip() for x in v): continue
+            rows.append([str(v[i]) if i < len(v) else '' for i in idx])
+        if not rows:
+            _mb.showinfo("Друк", "Немає рядків для друку"); return
+        who = (user or {}).get('full_name') or (user or {}).get('username') or ''
+        sub = f"Сформовано {_dpt.datetime.now().strftime('%d.%m.%Y %H:%M')}" + (f"  ·  {who}" if who else "") + f"  ·  Рядків: {len(rows)}"
+        _open_report_print(title, sub, headers, rows, None, landscape=True)
+    except Exception as e:
+        log_error("print_tree_table", e)
+        _mb.showerror("Помилка друку", str(e))
+
 
 def _open_report_print(title, subtitle, headers, rows, totals_row=None, row_classes=None,
                        landscape=True, col_widths=None, info_pairs=None, table_title=None):
@@ -20829,6 +20923,7 @@ class TodayArrivalsFrame(tk.Frame):
         tb = tk.Frame(self, bg=C['bg']); tb.pack(fill='x', padx=20, pady=(14,6))
         lbl(tb, "📥  Заїзди сьогодні", 20, True).pack(side='left')
         btn(tb, "🔄", self._load, C['accent'], 44, height=36).pack(side='right', padx=4)
+        btn(tb, "🖨 Друк", lambda: _print_tree_table(self._tree, "Заїзди сьогодні", self.user), C['card2'], 110, height=36).pack(side='right', padx=4)
 
         # Пошук
         sf = tk.Frame(self, bg=C['bg']); sf.pack(fill='x', padx=20, pady=(0,6))
@@ -20934,6 +21029,7 @@ class TodayDeparturesFrame(tk.Frame):
         tb = tk.Frame(self, bg=C['bg']); tb.pack(fill='x', padx=20, pady=(14,6))
         lbl(tb, "📤  Виїзди сьогодні", 20, True).pack(side='left')
         btn(tb, "🔄", self._load, C['accent'], 44, height=36).pack(side='right', padx=4)
+        btn(tb, "🖨 Друк", lambda: _print_tree_table(self._tree, "Виїзди сьогодні", self.user), C['card2'], 110, height=36).pack(side='right', padx=4)
 
         # Пошук
         sf = tk.Frame(self, bg=C['bg']); sf.pack(fill='x', padx=20, pady=(0,6))
@@ -22117,6 +22213,7 @@ class CheckedinFrame(tk.Frame):
         refresh_btn(tb, self._load, side='left', padx=4, pady=10)
         if self.user.get('role') in ('admin', 'manager'):
             btn(tb, "⚙️ Налаштувати таблицю", self._open_layout_dlg, C['card2'], 200, height=30).pack(side='right', padx=10)
+        btn(tb, "🖨 Друк", lambda: _print_tree_table(self.tree, "Заселені гості", self.user), C['card2'], 110, height=30).pack(side='right', padx=4)
 
         flt=ctk.CTkFrame(self,fg_color=C['card']); flt.pack(fill='x',padx=15,pady=3)
         lbl(flt,"Пошук:",11,color=C['text2']).pack(side='left',padx=(10,4),pady=8)
@@ -22980,6 +23077,7 @@ class CheckedOutFrame(tk.Frame):
         tb = ctk.CTkFrame(self, fg_color=C['card']); tb.pack(fill='x', padx=15, pady=(15,5))
         lbl(tb, "🚪  Виселені гості", 18, True).pack(side='left', padx=15, pady=12)
         refresh_btn(tb, self._load, side='left', padx=4, pady=10)
+        btn(tb, "🖨 Друк", lambda: _print_tree_table(self.tree, "Виселені гості", self.user), C['card2'], 110, height=30).pack(side='right', padx=10)
 
         flt = ctk.CTkFrame(self, fg_color=C['card']); flt.pack(fill='x', padx=15, pady=3)
         lbl(flt, "Пошук:", 11, color=C['text2']).pack(side='left', padx=(10,4), pady=8)
@@ -23319,6 +23417,7 @@ class BookingsFrame(tk.Frame):
         lbl(tb,"Тут тільки підтверджені бронювання",11,color=C['text2']).pack(side='left',padx=12)
         if self.user.get('role') in ('admin', 'manager'):
             btn(tb, "⚙️ Налаштувати таблицю", self._open_layout_dlg, C['card2'], 200, height=30).pack(side='right', padx=10)
+        btn(tb, "🖨 Друк", lambda: _print_tree_table(self.tree, "Заброньовано", self.user), C['card2'], 110, height=30).pack(side='right', padx=4)
 
         flt=ctk.CTkFrame(self,fg_color=C['card']); flt.pack(fill='x',padx=15,pady=3)
         lbl(flt,"Пошук:",11,color=C['text2']).pack(side='left',padx=(10,4),pady=8)
@@ -27664,13 +27763,21 @@ class CashierFrame(tk.Frame):
         ap_hdr = tk.Frame(ap, bg=C['card']); ap_hdr.pack(fill='x', padx=12, pady=(10,5))
         lbl(ap_hdr, "📋  Транзакції зміни", 13, True).pack(side='left')
         btn(ap_hdr, "↩ Повернення коштів", self._refund_dialog, C['red'], 170, height=30).pack(side='right')
-        ff2, at = mktree(ap, ('time','room','guest','amount','method','note'),
-                         10, [110, 90, 200, 90, 80, 260])
-        for c_, h in zip(('time','room','guest','amount','method','note'),
-                         ['Дата / Час','Кімн.','Гість','Сума','Метод','Нотатка']):
+        ff2, at = mktree(ap, ('time','room','guest','amount','method','note','cashier'),
+                         10, [110, 90, 200, 90, 80, 260, 90])
+        for c_, h in zip(('time','room','guest','amount','method','note','cashier'),
+                         ['Дата / Час','Кімн.','Гість','Сума','Метод','Нотатка','Касир']):
             at.heading(c_, text=h)
         at.tag_configure('ret', foreground=C['red'])
         at.tag_configure('dep', foreground='#e67e22')
+        _cur_cashier = '—'
+        try:
+            _sid_c = get_current_shift_id()
+            if _sid_c:
+                from app.utils.db import query as _qcs
+                _rc = _qcs("SELECT COALESCE(NULLIF(full_name,''),username) AS n FROM shifts WHERE id=%s", (_sid_c,), fetch='one')
+                if _rc: _cur_cashier = (_rc['n'] if hasattr(_rc, 'keys') else _rc[0]) or '—'
+        except Exception: pass
         for p in pay_rows_all:
             try:
                 t = p.get('created_at')
@@ -27687,7 +27794,7 @@ class CashierFrame(tk.Frame):
                     p.get('guest_name',''),
                     f"{amt:+.0f}₴",
                     METHOD_UA.get(p.get('method',''), p.get('method','')),
-                    p.get('note','') or ''))
+                    p.get('note','') or '', _cur_cashier))
             except Exception: pass
         ff2.pack(fill='both', expand=True, padx=8, pady=(0,10))
         self._pay_tree = at
@@ -27712,12 +27819,21 @@ class CashierFrame(tk.Frame):
             cols = (('time', 'Дата / Час', 150, 'center'), ('amount', 'Сума', 140, 'e'),
                     ('reason', 'Призначення', 520, 'w'), ('user', 'Касир', 200, 'center'))
             src = getattr(self, '_transfer_tree', None); amt_i = 1
+        elif kind == 'tx':
+            cols = (('time', 'Дата / Час', 125, 'center'), ('room', 'Кімната', 85, 'center'),
+                    ('guest', 'Гість', 170, 'w'), ('inc', 'Надходження', 125, 'e'),
+                    ('ret', 'Повернення', 120, 'e'), ('dep', 'Повернення залогів', 170, 'e'),
+                    ('method', 'Метод', 80, 'center'), ('note', 'Нотатка', 170, 'w'),
+                    ('cashier', 'Касир', 185, 'center'))
+            src = getattr(self, '_all_tree', None); amt_i = 3
         else:
             cols = (('time', 'Дата / Час', 150, 'center'), ('room', 'Кімната', 110, 'center'),
-                    ('guest', 'Гість', 280, 'w'), ('amount', 'Сума', 130, 'e'),
-                    ('method', 'Метод', 110, 'center'), ('note', 'Нотатка', 460, 'w'))
+                    ('guest', 'Гість', 230, 'w'), ('amount', 'Сума', 130, 'e'),
+                    ('method', 'Метод', 100, 'center'), ('note', 'Нотатка', 260, 'w'),
+                    ('cashier', 'Касир', 185, 'center'))
             src = getattr(self, '_all_tree', None); amt_i = 3
 
+        cols = tuple((k_, h_, w_, 'center') for (k_, h_, w_, a_) in cols)   # все по центру
         # ── шапка ──
         top = tk.Frame(ov, bg=C['bg']); top.pack(fill='x', padx=20, pady=(14, 6))
         btn(top, "⬅ Назад до каси", lambda: (ov.destroy(), setattr(self, '_cash_ov', None)),
@@ -27772,12 +27888,24 @@ class CashierFrame(tk.Frame):
         st.configure('CashBig.Treeview.Heading', background=_HEAD_BG, foreground=_HEAD_FG,
                      font=('Segoe UI', 12, 'bold'), relief='flat', padding=(10, 10))
         st.map('CashBig.Treeview', background=[('selected', C['accent'])], foreground=[('selected', 'white')])
-        wrap = tk.Frame(ov, bg=C['border'], highlightthickness=0); wrap.pack(fill='both', expand=True, padx=20, pady=(0, 16))
+        st.configure('CashFoot.Treeview', background=C['card2'], fieldbackground=C['card2'],
+                     foreground=C['text'], rowheight=42, font=('Segoe UI', 12, 'bold'), borderwidth=0)
+        st.map('CashFoot.Treeview', background=[('selected', C['card2'])], foreground=[('selected', C['text'])])
+        foot = tk.Frame(ov, bg='#5b6a96', highlightthickness=0); foot.pack(side='bottom', fill='x', padx=20, pady=(0, 16))
+        ftv = ttk.Treeview(foot, columns=[c[0] for c in cols], show='', height=1, style='CashFoot.Treeview',
+                           selectmode='none')
+        ftv.pack(side='left', fill='x', expand=True, padx=1, pady=1)
+        tk.Frame(foot, bg=C['card2'], width=17).pack(side='right', fill='y', padx=(0, 1), pady=1)   # місце під скролбар
+        for key, head, w_, anc in cols:
+            ftv.column(key, width=w_, anchor=anc, stretch=False, minwidth=20)
+        ftv.tag_configure('in', foreground='#4cd48a'); ftv.tag_configure('tot', foreground=C['text'])
+        wrap = tk.Frame(ov, bg='#5b6a96', highlightthickness=0); wrap.pack(fill='both', expand=True, padx=20, pady=(0, 6))
         tv = ttk.Treeview(wrap, columns=[c[0] for c in cols], show='headings', style='CashBig.Treeview')
-        vs = ttk.Scrollbar(wrap, orient='vertical', command=tv.yview); tv.configure(yscrollcommand=vs.set)
+        vs = ttk.Scrollbar(wrap, orient='vertical', command=tv.yview)
+        tv.configure(yscrollcommand=lambda a, b: (vs.set(a, b), tv.after_idle(_grid)))
         vs.pack(side='right', fill='y'); tv.pack(side='left', fill='both', expand=True, padx=1, pady=1)
         for key, head, w_, anc in cols:
-            tv.heading(key, text=head); tv.column(key, width=w_, anchor=anc, stretch=(key in ('note', 'reason', 'guest')))
+            tv.heading(key, text=head, anchor='center'); tv.column(key, width=w_, anchor=anc, minwidth=20, stretch=(key in ('note', 'reason', 'guest', 'cashier')))
         tv.tag_configure('odd', background=C['card'])
         tv.tag_configure('even', background=C['card2'])
         tv.tag_configure('neg', foreground='#ff6b6b')
@@ -27788,8 +27916,68 @@ class CashierFrame(tk.Frame):
             try: return float(str(v).replace('₴', '').replace('+', '').replace(' ', '').replace(',', '.'))
             except Exception: return 0.0
 
+        _LINE = '#5b6a96'
+        _gl = {'tv': [], 'ft': []}
+        def _grid(*_):
+            """Чіткі лінії: межі стовпчиків і рядків (накладаються тонкими смужками на таблицю)."""
+            try:
+                if not tv.winfo_exists(): return
+                for w_ in _gl['tv']:
+                    try: w_.destroy()
+                    except Exception: pass
+                _gl['tv'] = []
+                H = tv.winfo_height(); Wd = tv.winfo_width()
+                if H < 10: return
+                x = 0
+                for key, *_r in cols:
+                    x += int(tv.column(key, 'width'))
+                    if x < Wd:
+                        f_ = tk.Frame(tv, bg=_LINE); f_.place(x=x - 1, y=0, width=1, height=H); _gl['tv'].append(f_)
+                hy = None
+                for iid in tv.get_children():
+                    bb = tv.bbox(iid)
+                    if not bb: continue
+                    if hy is None:
+                        hy = bb[1] - 1
+                        f_ = tk.Frame(tv, bg=_LINE); f_.place(x=0, y=max(hy, 0), width=Wd, height=1); _gl['tv'].append(f_)
+                    f_ = tk.Frame(tv, bg=_LINE); f_.place(x=0, y=bb[1] + bb[3] - 1, width=Wd, height=1); _gl['tv'].append(f_)
+            except Exception: pass
+        def _grid_foot():
+            try:
+                for w_ in _gl['ft']:
+                    try: w_.destroy()
+                    except Exception: pass
+                _gl['ft'] = []
+                H = ftv.winfo_height(); Wd = ftv.winfo_width(); x = 0
+                for key, *_r in cols:
+                    x += int(ftv.column(key, 'width'))
+                    if x < Wd:
+                        f_ = tk.Frame(ftv, bg=_LINE); f_.place(x=x - 1, y=0, width=1, height=H); _gl['ft'].append(f_)
+            except Exception: pass
+        def _sync_foot(*_):
+            try:
+                for key, *_r in cols: ftv.column(key, width=tv.column(key, 'width'))
+            except Exception: pass
+            tv.after_idle(_grid); ftv.after(30, _grid_foot)
+        tv.bind('<Configure>', lambda e: tv.after(10, _sync_foot))
+
+        def _disp(vals):
+            """Рядок джерела -> рядок для показу (для 'tx' сума розкладається по 3 стовпчиках)."""
+            if kind == 'transfer': return tuple(vals)
+            if kind != 'tx':
+                v_ = tuple(vals) + ('',) * (7 - len(vals)) if len(vals) < 7 else tuple(vals)
+                return v_[:7]
+            a_ = _num(vals[3]) if len(vals) > 3 else 0.0
+            note_ = str(vals[5] if len(vals) > 5 else '')
+            is_dep_ = a_ < 0 and 'залог' in note_.lower()
+            return (vals[0], vals[1], vals[2],
+                    f"+{a_:.0f}₴" if a_ > 0 else '',
+                    f"−{-a_:.0f}₴" if (a_ < 0 and not is_dep_) else '',
+                    f"−{-a_:.0f}₴" if is_dep_ else '',
+                    vals[4] if len(vals) > 4 else '', note_, vals[6] if len(vals) > 6 else '')
+
         import re as _rdf
-        _vis = []; _tot = [0.0, 0.0]; _period = {'rows': None, 'label': ''}
+        _vis = []; _tot = [0.0, 0.0, 0.0]; _period = {'rows': None, 'label': ''}
 
         def _pd(txt):
             t_ = (txt or '').strip()
@@ -27817,7 +28005,7 @@ class CashierFrame(tk.Frame):
             q = (_q.get() or '').strip().lower()
             d1, d2 = _pd(_d1.get()), _pd(_d2.get())
             for i in tv.get_children(): tv.delete(i)
-            n = 0; tot_in = 0.0; tot_out = 0.0
+            n = 0; tot_in = 0.0; tot_out = 0.0; tot_dep = 0.0
             _vis.clear()
             rows = []
             if _period['rows'] is not None:
@@ -27838,12 +28026,26 @@ class CashierFrame(tk.Frame):
                 tag_zebra = 'even' if n % 2 else 'odd'
                 if kind == 'transfer': tags = (tag_zebra, 'transfer')
                 else: tags = (tag_zebra, 'neg' if a < 0 else ('pos' if a > 0 else ''))
-                tv.insert('', 'end', values=vals, tags=tags)
+                tv.insert('', 'end', values=_disp(vals), tags=tags)
                 _vis.append(vals)
                 n += 1
                 if a >= 0: tot_in += a
+                elif kind == 'tx' and 'залог' in str(vals[5] if len(vals) > 5 else '').lower(): tot_dep += -a
                 else: tot_out += -a
-            _tot[0], _tot[1] = tot_in, tot_out
+            _tot[0], _tot[1], _tot[2] = tot_in, tot_out, tot_dep
+            # ── підсумковий рядок під таблицею ──
+            try:
+                for i_ in ftv.get_children(): ftv.delete(i_)
+                fr = [''] * len(cols)
+                fr[0] = f"ВСЬОГО: {n}"
+                if kind == 'tx':
+                    fr[3] = f"+{tot_in:.0f}₴"; fr[4] = f"−{tot_out:.0f}₴"; fr[5] = f"−{tot_dep:.0f}₴"
+                elif kind == 'transfer': fr[amt_i] = f"{tot_in:.0f}₴"
+                else: fr[amt_i] = f"−{tot_out:.0f}₴"
+                ftv.insert('', 'end', values=fr, tags=('tot',))
+                _sync_foot()
+                tv.after(60, _grid)
+            except Exception as e_: log_error("cash foot", e_)
             if kind == 'transfer':
                 c_cnt.configure(text=f"Записів: {n}"); c_in.configure(text=f"Переміщено: {tot_in:.0f}₴"); c_out.configure(text="")
             elif kind == 'refund':
@@ -27852,7 +28054,7 @@ class CashierFrame(tk.Frame):
                 c_cnt.configure(text=f"Повернень залогів: {n}"); c_in.configure(text=""); c_out.configure(text=f"Повернено залогів: {tot_out:.0f}₴")
             else:
                 c_cnt.configure(text=f"Операцій: {n}"); c_in.configure(text=f"Надходження: +{tot_in:.0f}₴")
-                c_out.configure(text=f"Повернення: −{tot_out:.0f}₴")
+                c_out.configure(text=f"Повернення: −{tot_out:.0f}₴  ·  Залоги: −{tot_dep:.0f}₴")
 
         def _print():
             try:
@@ -27863,12 +28065,13 @@ class CashierFrame(tk.Frame):
                 import datetime as _dpn
                 sub = f"{per}  ·  Сформовано {_dpn.datetime.now().strftime('%d.%m.%Y %H:%M')}  ·  {(getattr(self, 'user', None) or {}).get('username', '')}"
                 hd = [c[1] for c in cols]
-                rws = [[str(x) for x in v] for v in _vis]
+                rws = [[str(x) for x in _disp(v)] for v in _vis]
                 tr = [''] * len(cols)
                 tr[0] = f"Разом: {len(_vis)}"
                 if kind == 'transfer': tr[amt_i] = f"{_tot[0]:.0f}₴"
                 elif kind in ('refund', 'depret'): tr[amt_i] = f"-{_tot[1]:.0f}₴"
-                else: tr[amt_i] = f"+{_tot[0]:.0f} / -{_tot[1]:.0f}₴"
+                else:
+                    tr[3] = f"+{_tot[0]:.0f}₴"; tr[4] = f"-{_tot[1]:.0f}₴"; tr[5] = f"-{_tot[2]:.0f}₴"
                 _open_report_print(title.replace('↩', '').replace('💸', '').replace('📋', '').replace('🔓', '').strip(),
                                    sub, hd, rws, tr, landscape=False)
             except Exception as e:
@@ -27893,22 +28096,31 @@ class CashierFrame(tk.Frame):
             _KY = "AT TIME ZONE 'UTC' AT TIME ZONE 'Europe/Kyiv'"
             data = _qp(f"""
                 SELECT p.amount, p.method, p.note, p.created_at {_KY} AS cat,
-                       COALESCE(g.name, '—') AS guest_name, COALESCE(r.number, '—') AS room_number
+                       COALESCE(g.name, '—') AS guest_name, COALESCE(r.number, '—') AS room_number,
+                       COALESCE(NULLIF(sh.full_name,''), sh.username, '—') AS cashier
                 FROM payments p
+                LEFT JOIN shifts sh ON sh.id=p.shift_id
                 LEFT JOIN bookings b ON p.booking_id=b.id
                 LEFT JOIN guests g ON b.guest_id=g.id
                 LEFT JOIN rooms r ON b.room_id=r.id
                 WHERE (p.created_at {_KY})::date BETWEEN %s AND %s
                 UNION ALL
                 SELECT ro.total, 'cash', CONCAT('Ресторан #', ro.id::text), ro.created_at {_KY},
-                       'Ресторан', '—'
+                       'Ресторан', '—', COALESCE(shr.nm, '—')
                 FROM restaurant_orders ro
+                LEFT JOIN LATERAL (SELECT COALESCE(NULLIF(s.full_name,''), s.username) AS nm FROM shifts s
+                                   WHERE s.opened_at <= ro.created_at AND (s.closed_at IS NULL OR s.closed_at >= ro.created_at)
+                                   ORDER BY s.opened_at DESC LIMIT 1) shr ON TRUE
                 WHERE ro.status = 'closed' AND ro.total > 0
                   AND (ro.created_at {_KY})::date BETWEEN %s AND %s
                 UNION ALL
                 SELECT so.total, 'cash', CONCAT('Послуга: ', COALESCE(sv.name, so.note, '?')),
-                       so.created_at {_KY}, COALESCE(g2.name, '—'), COALESCE(r2.number, '—')
+                       so.created_at {_KY}, COALESCE(g2.name, '—'), COALESCE(r2.number, '—'),
+                       COALESCE(shs.nm, '—')
                 FROM service_orders so
+                LEFT JOIN LATERAL (SELECT COALESCE(NULLIF(s.full_name,''), s.username) AS nm FROM shifts s
+                                   WHERE s.opened_at <= so.created_at AND (s.closed_at IS NULL OR s.closed_at >= so.created_at)
+                                   ORDER BY s.opened_at DESC LIMIT 1) shs ON TRUE
                 LEFT JOIN bookings b2 ON so.booking_id=b2.id
                 LEFT JOIN guests g2 ON b2.guest_id=g2.id
                 LEFT JOIN rooms r2 ON so.room_id=r2.id
@@ -27923,7 +28135,7 @@ class CashierFrame(tk.Frame):
                 ts = t.strftime('%d.%m.%Y %H:%M:%S') if hasattr(t, 'strftime') else str(t)[:19]
                 amt = float(r['amount'] or 0)
                 out.append((ts, r.get('room_number') or '—', r.get('guest_name') or '', f"{amt:+.0f}₴",
-                            MU.get(r.get('method'), r.get('method') or ''), r.get('note') or ''))
+                            MU.get(r.get('method'), r.get('method') or ''), r.get('note') or '', r.get('cashier') or '—'))
             return out
 
         def _form(*_):
