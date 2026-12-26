@@ -117,7 +117,7 @@ import time as _time_mod
 import queue as _queue_mod
 import traceback as _tb_mod
 
-APP_VERSION = "2.1.2"  # Версія — змінюйте при кожному оновленні
+APP_VERSION = "2.1.3"  # Версія — змінюйте при кожному оновленні
 SYNC_INTERVAL = 60    # секунд між автосинхронізаціями
 
 # За рішенням: при збої зв'язку з сервером програма повинна показувати
@@ -14792,7 +14792,34 @@ class HotelApp(ctk.CTk):
             _srv = str(cfg.get('dbname') or 'hotel')   # лише назва, без адреси
         except Exception:
             _srv = "hotel"
-        self._sbar_db.configure(text=f"Сервер: {_srv}")
+        self._sbar_db.configure(text=f"Сервер: {_srv}", fg=C['green'])
+        # кількість користувачів, які зараз працюють із системою (активні сесії, last_seen < 90 с)
+        self._sbar_users = _cell(fg=C['green'])
+        self._sbar_users.configure(text="👥 …", font=('Segoe UI', 9, 'bold'))
+        self._sbar_users.pack(side='left', fill='y', after=self._sbar_db)
+        self._online_names = []
+        try:
+            _dash_tip_bind(self._sbar_users,
+                           lambda: ("Зараз у системі:\n" + "\n".join(self._online_names)) if self._online_names
+                           else "Немає даних про активних користувачів")
+        except Exception: pass
+
+        def _fetch_users():
+            try:
+                from app.utils.db import query as _q
+                rows = _q("SELECT username, computer_name FROM login_sessions "
+                          "WHERE last_seen > NOW() - (%s * INTERVAL '1 second') ORDER BY username",
+                          (_LS_STALE_SEC,), fetch='all') or []
+                names = [f"• {r['username']} ({r.get('computer_name') or '—'})" for r in rows]
+                n = len(rows)
+                def _ui():
+                    try:
+                        self._online_names = names
+                        self._sbar_users.configure(text=f"👥 {n}")
+                    except Exception: pass
+                self.after(0, _ui)
+            except Exception:
+                pass
 
         def _fetch_srv_time():
             try:
@@ -14812,10 +14839,13 @@ class HotelApp(ctk.CTk):
                 self._sbar_srvtime.configure(text=f"🖥 Сервер: {now.strftime('%d.%m.%Y %H:%M:%S')}")
                 if int(_t.time()) % 60 == 0:
                     _th.Thread(target=_fetch_srv_time, daemon=True).start()
+                if int(_t.time()) % 20 == 0:
+                    _th.Thread(target=_fetch_users, daemon=True).start()
                 self.after(1000, _tick)
             except Exception:
                 pass
         _th.Thread(target=_fetch_srv_time, daemon=True).start()
+        _th.Thread(target=_fetch_users, daemon=True).start()
         _tick()
 
     def _set_status(self, text):
