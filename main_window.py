@@ -117,7 +117,7 @@ import time as _time_mod
 import queue as _queue_mod
 import traceback as _tb_mod
 
-APP_VERSION = "2.0.1"  # Версія — змінюйте при кожному оновленні
+APP_VERSION = "2.1.2"  # Версія — змінюйте при кожному оновленні
 SYNC_INTERVAL = 60    # секунд між автосинхронізаціями
 
 # За рішенням: при збої зв'язку з сервером програма повинна показувати
@@ -4164,6 +4164,19 @@ def _tile_dt_place(lbl):
         pass
 
 
+TILE_COLOR_PAID = '#4a5fd0'   # заселений, боргів немає
+
+
+def _tile_color(r):
+    """Колір плитки дашборда: заселений без боргу — окремий колір, з боргом — червоний."""
+    st = r.get('status')
+    if st == 'checkedin':
+        d = r.get('tile_debt')
+        if d is not None and d <= 0.5:
+            return TILE_COLOR_PAID
+    return STATUS_COLOR.get(st, C['gray'])
+
+
 def _tile_overdue_texts(ov):
     """(коротко для кута плитки, повно для підказки) за записом прострочення."""
     dl = ov.get('days_late', 0) or 0
@@ -7873,8 +7886,14 @@ def _attach_win_settings_menu(win, cache_key, default_size="500x400"):
 
     def _bind_recursive(widget):
         """Рекурсивно прив'язує правий клік до всіх дочірніх віджетів."""
-        try: widget.bind('<Button-3>', _ctx_menu, add='+')
-        except Exception: pass
+        try:
+            _cls = widget.winfo_class()
+        except Exception:
+            _cls = ''
+        # у полях введення/тексту правий клік — меню Копіювати/Вставити (не «Налаштування вікна»)
+        if _cls not in ('Entry', 'TEntry', 'Text'):
+            try: widget.bind('<Button-3>', _ctx_menu, add='+')
+            except Exception: pass
         try:
             for child in widget.winfo_children():
                 _bind_recursive(child)
@@ -9465,6 +9484,7 @@ _NAV_ITEMS = [
     ("📒","База гостей","guestdb"),
     ("🍽","Оновлення меню","menuupd"),
     ("💲","Зміна цін номерів","roomprices"),
+    ("⚠️","Штрафи","fines"),
     ("💬","Чат","chat"),
     ("⚙️","Налаштування","settings"),
 ]
@@ -9488,6 +9508,7 @@ _NAV_ICON_COLORS = {
     "guestdb":    "#5FA8D3",
     "menuupd":    "#E8A24F",
     "roomprices": "#52C97A",
+    "fines":      "#E0686C",
     "chat":       "#4FC3F7",
     "settings":   "#9AA5B1",
 }
@@ -11438,10 +11459,19 @@ def _install_clipboard_fix(root):
 
     def _ctx_menu(e):
         w = e.widget
+        try: w.focus_set()
+        except Exception: pass
+        def _sel_all():
+            try:
+                if w.winfo_class() == 'Text': w.tag_add('sel', '1.0', 'end-1c')
+                else: w.select_range(0, 'end')
+            except Exception: pass
         m = tk.Menu(w, tearoff=0, font=('Segoe UI', 10))
         m.add_command(label="Вирізати", command=lambda: w.event_generate('<<Cut>>'))
         m.add_command(label="Копіювати", command=lambda: w.event_generate('<<Copy>>'))
         m.add_command(label="Вставити", command=lambda: w.event_generate('<<Paste>>'))
+        m.add_separator()
+        m.add_command(label="Виділити все", command=_sel_all)
         try: m.tk_popup(e.x_root, e.y_root)
         finally: m.grab_release()
 
@@ -12452,6 +12482,31 @@ class NavButton(tk.Frame):
     config = configure
 
 
+_FINE_USER = {'name': ''}
+_fine_cols_ready = {'ok': False}
+
+
+def _fine_by():
+    """Хто зараз працює в програмі (для запису «хто наклав штраф»)."""
+    return _FINE_USER.get('name') or ''
+
+
+def _ensure_fine_cols():
+    """Додає колонку created_by у room_fines і service_orders (один раз)."""
+    if _fine_cols_ready['ok']:
+        return
+    try:
+        from app.utils.db import get_conn as _gcec
+        with _gcec() as _c:
+            with _c.cursor() as _cur:
+                _cur.execute("ALTER TABLE room_fines ADD COLUMN IF NOT EXISTS created_by TEXT")
+                _cur.execute("ALTER TABLE service_orders ADD COLUMN IF NOT EXISTS created_by TEXT")
+            _c.commit()
+        _fine_cols_ready['ok'] = True
+    except Exception as e:
+        log_error("_ensure_fine_cols", e)
+
+
 class HotelApp(ctk.CTk):
     def _quit(self):
         try:
@@ -12531,6 +12586,9 @@ class HotelApp(ctk.CTk):
     def __init__(self, user):
         super().__init__()
         self.user = user
+        try:
+            _FINE_USER['name'] = (user.get('full_name') or user.get('username') or '') if isinstance(user, dict) else ''
+        except Exception: pass
         self._session_username = user.get('username') if isinstance(user, dict) else None
         self._start_session_heartbeat()
         # Придушити помилки від CTk внутрішніх after() при знищенні віджетів
@@ -14213,7 +14271,11 @@ class HotelApp(ctk.CTk):
             h.update_idletasks()
             avail = h.winfo_width()
             if avail < 200: return
-            try: avail -= self._hnav_info.winfo_reqwidth() + 12
+            avail_full = avail            # у нижніх рядках праворуч немає блоку «користувач» — ширина повна
+            _info_h = 0
+            try:
+                avail -= self._hnav_info.winfo_reqwidth() + 12
+                _info_h = self._hnav_info.winfo_reqheight() + 4
             except Exception: pass
             GAP = 3; PAD = 6; ROW_GAP = 2
             x = PAD; y = 3; r = 0; row_h = 0
@@ -14227,7 +14289,8 @@ class HotelApp(ctk.CTk):
             _layout = []
             for b in _items:
                 w = b.winfo_reqwidth(); bh = b.winfo_reqheight()
-                if x > PAD and x + w > avail - PAD:
+                _lim = avail if y < _info_h else avail_full
+                if x > PAD and x + w > _lim - PAD:
                     y += row_h + ROW_GAP; x = PAD; row_h = 0
                 _layout.append((b, x, y))
                 x += w + GAP
@@ -14990,6 +15053,7 @@ class HotelApp(ctk.CTk):
             'guestdb': GuestDatabaseFrame,
             'menuupd': MenuUpdateFrame,
             'roomprices': RoomPricesFrame,
+            'fines': FinesFrame,
             'chat': ChatFrame,
             'invoices': InvoicesFrame,
             'settings': SettingsFrame,
@@ -15793,6 +15857,17 @@ class DashboardFrame(tk.Frame):
 
         _st_row = tk.Frame(self, bg=C['bg']); _st_row.pack(fill='x', padx=20, pady=(6,2))
         lbl(_st_row, "🗺️  Статус номерів", 13, True).pack(side='left')
+        # ── Розшифровка кольорів плиток (справа в тому ж рядку) ──
+        _lg = tk.Frame(_st_row, bg=C['bg']); _lg.pack(side='right')
+        for _lt, _lc in (("Вільний", STATUS_COLOR['free']),
+                         ("Заселений (є борг)", STATUS_COLOR['checkedin']),
+                         ("Заселений (без боргу)", TILE_COLOR_PAID),
+                         ("Заброньований", STATUS_COLOR['confirmed']),
+                         ("Прибирання", STATUS_COLOR['cleaning']),
+                         ("Ремонт / блок", STATUS_COLOR['repair'])):
+            _lf = tk.Frame(_lg, bg=C['bg']); _lf.pack(side='left', padx=(0, 12))
+            tk.Frame(_lf, bg=_lc, width=14, height=14).pack(side='left', padx=(0, 5))
+            tk.Label(_lf, text=_lt, bg=C['bg'], fg='#d0d4e4', font=('Segoe UI', 9)).pack(side='left')
         # Чия зміна і відколи триває — в одному рядку зі «Статус номерів»
         self._shift_lbl = lbl(_st_row, f"👤 {self.user.get('full_name','')}", 11, color='#ffffff')
         self._shift_lbl.pack(side='left', padx=(18, 0))
@@ -16284,6 +16359,7 @@ class DashboardFrame(tk.Frame):
 
             try:
                 _bk_rows = []   # (room_id, status, check_in, check_out, notes) — для дат на плитках
+                _debt_by_room = {}   # room_id -> борг за проживання (для кольору плитки заселених)
                 # Статуси номерів — завжди з БД напряму (не кеш) для актуальності
                 try:
                     if _shared_conn is None:
@@ -16307,6 +16383,20 @@ class DashboardFrame(tk.Frame):
                                 _bk_rows = list(_dcur.fetchall())
                             except Exception as _e_bk:
                                 log_error("Dashboard: дати бронювань для плиток", _e_bk)
+                            try:
+                                _dcur.execute(f"""
+                                    SELECT b.room_id,
+                                           GREATEST({_SQL_STAY_TOTAL} - COALESCE((
+                                               SELECT SUM(p.amount) FROM payments p
+                                               WHERE p.booking_id=b.id AND p.amount>0
+                                                 AND p.note NOT ILIKE '%%Залог%%'
+                                                 AND p.note NOT ILIKE '%%deposit%%'
+                                                 AND p.note NOT ILIKE '%%Повернення%%'), 0), 0)
+                                    FROM bookings b WHERE b.status='checkedin'""")
+                                for _rid_d, _dv in _dcur.fetchall():
+                                    _debt_by_room[int(_rid_d)] = _debt_by_room.get(int(_rid_d), 0.0) + float(_dv or 0)
+                            except Exception as _e_dbt:
+                                log_error("Dashboard: борги для плиток", _e_dbt)
                 except Exception as _e_dst:
                     if not OFFLINE_FALLBACK_ENABLED:
                         raise
@@ -16352,6 +16442,7 @@ class DashboardFrame(tk.Frame):
                         continue
                 for r in rooms:
                     _b = _by_room_bk.get(int(r.get('id')))
+                    r['tile_debt'] = _debt_by_room.get(int(r.get('id'))) if r.get('status') == 'checkedin' else None
                     if _b and r.get('status') in ('checkedin', 'confirmed', 'occupied'):
                         _sd, _fd = _tile_dates_info(_b[2], _b[3], _b[4])
                         _is_bath_bk = 'баня:' in str(_b[4] or '').lower()
@@ -16361,6 +16452,9 @@ class DashboardFrame(tk.Frame):
                             _lbl_st = 'Заброньовано'
                         r['tile_dates'] = _sd
                         r['tile_tip'] = f"{_lbl_st}\n{_fd}" if _fd else ''
+                        if r.get('tile_debt') is not None:
+                            r['tile_tip'] += ("\n" if r['tile_tip'] else '') + (
+                                f"Борг: {r['tile_debt']:.0f}₴" if r['tile_debt'] > 0.5 else "Боргів немає")
                         if _is_bath_bk:
                             # Час оренди бані — з нотатки «Баня: 2.00 год (13:00–15:00)»
                             import re as _re_bt
@@ -16820,7 +16914,7 @@ class DashboardFrame(tk.Frame):
             _overdue_by_room = {str(b.get('room_number','')): b for b in self._overdue_list}
             for i, r in enumerate(rooms):
                 rid = int(r.get('id', i))
-                color = STATUS_COLOR.get(r['status'], C['gray'])
+                color = _tile_color(r)
                 row_i, col_i = i//COLS, i%COLS
                 cell = tk.Frame(self._rf, bg=color)
                 cell.grid(row=row_i, column=col_i, padx=3, pady=3, sticky='nsew')
@@ -16833,7 +16927,10 @@ class DashboardFrame(tk.Frame):
                 self._tile_refs[rid] = (cell, num_l, st_l)
                 # ── Дати «з — по» знизу плитки (+ повний текст у підказці) ──
                 cell._tip_text = r.get('tile_tip', '')
-                dt_l = tk.Label(cell, text=r.get('tile_dates', ''), bg=color, fg='#f4f4f4',
+                _ov0 = _overdue_by_room.get(str(r.get('number','')))
+                _ov0_on = bool(_ov0) and r.get('status') not in ('free', 'cleaning', 'repair')
+                cell._ov_tip = _tile_overdue_texts(_ov0)[1] if _ov0_on else ''
+                dt_l = tk.Label(cell, text=('' if _ov0_on else r.get('tile_dates', '')), bg=color, fg='#f4f4f4',
                                 font=('Segoe UI', getattr(self, '_dt_sz', 8)), padx=0, pady=0)
                 cell._dt_lbl = dt_l
                 _tile_dt_place(dt_l)
@@ -16843,6 +16940,9 @@ class DashboardFrame(tk.Frame):
                     except Exception:
                         _t = ''
                     _x = getattr(c, '_tip_text', '') or ''
+                    _o = getattr(c, '_ov_tip', '') or ''
+                    if _o:
+                        _x = _o + ("\n" + _x if _x else '')
                     return (_t + ("\n" + _x if _x else '')) if _t else _x
                 _tip_state = {'tip': None, 'job': None}
                 for _tw in (cell, num_l, st_l, dt_l):
@@ -16862,8 +16962,7 @@ class DashboardFrame(tk.Frame):
                 # Не показуємо бейдж якщо кімната вже вільна або прибирається —
                 # гість виселився але booking.status міг не оновитись миттєво
                 _room_is_free = r.get('status') in ('free', 'cleaning', 'repair')
-                if _ov_info and not _room_is_free:
-                    _tile_make_badge(self, cell, _ov_info)
+                # прострочення — лише у підказці при наведенні (на плитці лишається тільки назва номера)
 
             def _on_rf_configure(e):
                 self._grid_canvas.configure(scrollregion=self._grid_canvas.bbox('all'))
@@ -17056,11 +17155,11 @@ class DashboardFrame(tk.Frame):
                 rid = int(r.get('id', 0))
                 if rid in self._tile_refs:
                     cell, num_l, st_l = self._tile_refs[rid]
-                    new_color = STATUS_COLOR.get(r['status'], C['gray'])
+                    new_color = _tile_color(r)
                     # Оновлюємо плитку лише коли справді щось змінилось (менше навантаження й мигання)
                     _ovx = _overdue_by_room2.get(str(r.get('number','')))
                     _sig = (r.get('status'), str(r.get('number')), r.get('tile_dates', ''), r.get('tile_tip', ''),
-                            (_ovx.get('days_late', 0) if _ovx else None))
+                            (_ovx.get('days_late', 0) if _ovx else None), new_color)
                     try: cell._room = r
                     except Exception: pass
                     if _tile_sig.get(rid) == _sig:
@@ -17075,7 +17174,10 @@ class DashboardFrame(tk.Frame):
                         _dtl2 = getattr(cell, '_dt_lbl', None)
                         if _dtl2 is not None:
                             cell._tip_text = r.get('tile_tip', '')
-                            _dtl2.configure(bg=new_color, text=r.get('tile_dates', ''))
+                            _ovu = _overdue_by_room2.get(str(r.get('number','')))
+                            _ovu_on = bool(_ovu) and r.get('status') not in ('free', 'cleaning', 'repair')
+                            cell._ov_tip = _tile_overdue_texts(_ovu)[1] if _ovu_on else ''
+                            _dtl2.configure(bg=new_color, text=('' if _ovu_on else r.get('tile_dates', '')))
                             _tile_dt_place(_dtl2)
                         # Оновлюємо/видаляємо бейдж прострочення
                         for _w in cell.winfo_children():
@@ -17083,8 +17185,7 @@ class DashboardFrame(tk.Frame):
                                 _w.destroy()
                         _ov2 = _overdue_by_room2.get(str(r.get('number','')))
                         _room_is_free2 = r.get('status') in ('free', 'cleaning', 'repair')
-                        if _ov2 and not _room_is_free2:
-                            _tile_make_badge(self, cell, _ov2)
+                        # бейдж не створюємо — інформація про прострочення у підказці
                     except Exception: pass
             # бейджі могли з'явитись/зникнути — перераховуємо розкладку, щоб назва плитки не накладалась на бейдж
             if _tiles_changed:
@@ -18777,7 +18878,8 @@ class RoomsFrame(tk.Frame):
                 from app.utils.db import get_conn as _gcFin
                 with _gcFin() as _cfin:
                     with _cfin.cursor() as _cur:
-                        _cur.execute("INSERT INTO room_fines(room_id,room_number,reason,amount,note) VALUES(%s,%s,%s,%s,%s)",(sel_room['id'],sel_room['number'],reason,amt,note or None))
+                        _ensure_fine_cols()
+                        _cur.execute("INSERT INTO room_fines(room_id,room_number,reason,amount,note,created_by) VALUES(%s,%s,%s,%s,%s,%s)",(sel_room['id'],sel_room['number'],reason,amt,note or None,_fine_by()))
                     _cfin.commit()
                 self._load_room_fines()
                 if hasattr(self,'_sw_rt'): self._sw_rt('fines')
@@ -20266,11 +20368,12 @@ def _open_fine_dlg(parent, room, on_save=None):
         if note == "Опис...": note = ""
         try:
             from app.utils.db import get_conn as _gcFin
+            _ensure_fine_cols()
             with _gcFin() as _cf:
                 with _cf.cursor() as _cur:
                     _cur.execute(
-                        "INSERT INTO room_fines(room_id,room_number,reason,amount,note) VALUES(%s,%s,%s,%s,%s)",
-                        (room['id'], room['number'], reason, amt, note or None))
+                        "INSERT INTO room_fines(room_id,room_number,reason,amount,note,created_by) VALUES(%s,%s,%s,%s,%s,%s)",
+                        (room['id'], room['number'], reason, amt, note or None, _fine_by()))
                 _cf.commit()
             messagebox.showinfo("✅", f"Штраф {amt:.0f}₴ нараховано для {room['number']}")
             win.destroy()
@@ -21019,8 +21122,9 @@ def _open_checkin_dlg(parent, room, click_date, on_save=None):
                 from app.utils.db import get_conn as _gcFR
                 with _gcFR() as _cFR:
                     with _cFR.cursor() as _curFR:
-                        _curFR.execute("INSERT INTO room_fines(room_id,room_number,reason,amount) VALUES(%s,%s,%s,%s)",
-                            (room['id'], room['number'], fine_reason_var_r.get(), _fine_amt))
+                        _ensure_fine_cols()
+                        _curFR.execute("INSERT INTO room_fines(room_id,room_number,reason,amount,created_by) VALUES(%s,%s,%s,%s,%s)",
+                            (room['id'], room['number'], fine_reason_var_r.get(), _fine_amt, _fine_by()))
                     _cFR.commit()
             except Exception: pass
 
@@ -21804,10 +21908,20 @@ class ChessFrame(tk.Frame):
                 fill=C['text'],font=('Segoe UI',9,'bold'),justify='center')
 
         end = start_snap + timedelta(days=days_snap)
+        _paid_rooms = {}
+        for _b0 in self._chess:
+            try:
+                if _b0.get('status') == 'checkedin' and _b0.get('debt') is not None:
+                    _k0 = int(_b0['room_id'])
+                    _paid_rooms[_k0] = _paid_rooms.get(_k0, True) and float(_b0.get('debt') or 0) <= 0.5
+            except Exception: pass
         for ri,room in enumerate(self._rooms):
             y=ri*CH
             left.create_rectangle(0,y,LW,y+CH,fill=C['card'],outline=C['border'])
-            left.create_rectangle(2,y+2,7,y+CH-2,fill=STATUS_COLOR.get(room['status'],C['gray']),outline='')
+            _stripe = STATUS_COLOR.get(room['status'],C['gray'])
+            if room['status'] == 'checkedin' and _paid_rooms.get(int(room['id'])):
+                _stripe = TILE_COLOR_PAID
+            left.create_rectangle(2,y+2,7,y+CH-2,fill=_stripe,outline='')
             left.create_text(10,y+CH//2,
                 text=f"{_rn(room['number'])}  {(room.get('cat_name') or '')}",
                 fill=C['text'],font=('Segoe UI',10,'bold'),anchor='w')
@@ -21859,6 +21973,8 @@ class ChessFrame(tk.Frame):
             # Заселені — червоним (номер зайнятий, гість живе); заброньовані
             # (ще не заселені) — блакитним/синім, як на дашборді.
             color=C['red'] if b['status']=='checkedin' else C['accent']
+            if b['status']=='checkedin' and b.get('debt') is not None and float(b.get('debt') or 0) <= 0.5:
+                color = TILE_COLOR_PAID     # заселений без боргу — окремий колір
             canvas.create_rectangle(x1,y1,x2,y2,fill=color,outline='')
             try:
                 _hb = getattr(self, '_hl_bid', None)
@@ -26392,9 +26508,10 @@ class BookingDetailDlg(ctk.CTkToplevel):
                     sid=first_svc['id'] if first_svc else 1
                 # INSERT без RETURNING → fetch=None (інакше «no results to fetch»
                 # і запис не зберігався)
-                query("""INSERT INTO service_orders (booking_id,room_id,service_id,quantity,price,total,note,created_at)
-                          VALUES (%s,%s,%s,1,%s,%s,%s,NOW())""",
-                      (self.bid,b['room_id'],sid,amt,amt,note_text),fetch=None)
+                _ensure_fine_cols()
+                query("""INSERT INTO service_orders (booking_id,room_id,service_id,quantity,price,total,note,created_at,created_by)
+                          VALUES (%s,%s,%s,1,%s,%s,%s,NOW(),%s)""",
+                      (self.bid,b['room_id'],sid,amt,amt,note_text,_fine_by()),fetch=None)
 
             def _on_success(_r):
                 try:
@@ -31887,21 +32004,48 @@ class _BookableObjectFrame(tk.Frame):
                 lbl(c, lt, 9, color='white').pack(pady=(0,3))
                 self._bof_stat_lbls[key] = v_lbl
 
+    def _bof_apply_debt(self):
+        """Позначає tile_debt для заселених об'єктів (колір: без боргу — окремий)."""
+        try:
+            from app.utils.db import get_conn as _gc_bd
+            ids = [int(r['id']) for r in self._objects if r.get('status') == 'checkedin']
+            if not ids:
+                return
+            with _gc_bd() as _c:
+                with _c.cursor() as _cur:
+                    _cur.execute(f"""
+                        SELECT b.room_id,
+                               GREATEST({_SQL_STAY_TOTAL} - COALESCE((
+                                   SELECT SUM(p.amount) FROM payments p
+                                   WHERE p.booking_id=b.id AND p.amount>0
+                                     AND p.note NOT ILIKE '%%Залог%%'
+                                     AND p.note NOT ILIKE '%%deposit%%'
+                                     AND p.note NOT ILIKE '%%Повернення%%'), 0), 0)
+                        FROM bookings b WHERE b.status='checkedin' AND b.room_id = ANY(%s)""", (ids,))
+                    dm = {}
+                    for rid_, dv in _cur.fetchall():
+                        dm[int(rid_)] = dm.get(int(rid_), 0.0) + float(dv or 0)
+            for r in self._objects:
+                r['tile_debt'] = dm.get(int(r['id'])) if r.get('status') == 'checkedin' else None
+        except Exception as _e:
+            log_error("bof: борги для плиток", _e)
+
     def _render_bof_tiles(self):
+        self._bof_apply_debt()
         cols = min(len(self._objects), 7)
         if self._bof_tile_refs:
             for r in self._objects:
                 rid_ = r['id']
                 if rid_ in self._bof_tile_refs:
                     tile_f, st_lbl = self._bof_tile_refs[rid_]
-                    color = STATUS_COLOR.get(r['status'], C['gray'])
+                    color = _tile_color(r)
                     try:
                         tile_f.configure(fg_color=color)
                         st_lbl.configure(text=STATUS_UA.get(r['status'],'')[:8])
                     except Exception: pass
         else:
             for i,r in enumerate(self._objects):
-                color = STATUS_COLOR.get(r['status'], C['gray'])
+                color = _tile_color(r)
                 rid_ = r['id']
                 c = ctk.CTkFrame(self._bof_tiles_frame, fg_color=color, corner_radius=8, width=120, height=78, cursor='hand2')
                 c.grid(row=i//cols, column=i%cols, padx=3, pady=3); c.grid_propagate(False)
@@ -32760,8 +32904,9 @@ def _open_sauna_checkin_dlg(parent, room, on_save=None, booking=None):
                 from app.utils.db import get_conn as _gcFS
                 with _gcFS() as _cFS:
                     with _cFS.cursor() as _curFS:
-                        _curFS.execute("INSERT INTO room_fines(room_id,room_number,reason,amount) VALUES(%s,%s,%s,%s)",
-                            (room['id'], room['number'], fine_reason_var2.get(), _fine_amt2))
+                        _ensure_fine_cols()
+                        _curFS.execute("INSERT INTO room_fines(room_id,room_number,reason,amount,created_by) VALUES(%s,%s,%s,%s,%s)",
+                            (room['id'], room['number'], fine_reason_var2.get(), _fine_amt2, _fine_by()))
                     _cFS.commit()
             except Exception: pass
 
@@ -45942,6 +46087,200 @@ class MenuUpdateFrame(tk.Frame):
     def _rebuild(self):
         try: self._menu_sheet_w._load()
         except Exception as e: log_error("MenuUpdateFrame._rebuild", e)
+
+
+class FinesFrame(tk.Frame):
+    """Вкладка «Штрафи»: усі штрафи за період (з журналу штрафів номерів і з рахунків бронювань)."""
+    def __init__(self, parent, user):
+        super().__init__(parent, bg=C['bg'])
+        self.user = user
+        import datetime as _d
+        self._df = _d.date.today().replace(day=1)
+        self._dt = _d.date.today()
+        self._build()
+        self.after(60, self._load)
+
+    def _build(self):
+        bar = card(self); bar.pack(fill='x', pady=(0, 8), padx=12)
+        top = tk.Frame(bar, bg=C['card']); top.pack(fill='x', padx=14, pady=(12, 6))
+        tl = tk.Frame(top, bg=C['card']); tl.pack(side='left')
+        lbl(tl, "⚠️  Штрафи", 20, True).pack(anchor='w')
+        lbl(tl, "Усі нараховані штрафи за період: номер, гість, причина, сума.", 10, color=C['text2']).pack(anchor='w')
+        refresh_btn(top, self._load, side='right', padx=(6, 0), pady=0)
+        btn_fit(top, "🖨 Друк", lambda: _print_tree_table(self.tree, "Штрафи", self.user), C['card2'],
+                pad=22, size=10, height=34).pack(side='right', padx=(6, 0))
+        self._search = ent(top, "🔍 Пошук (номер, гість, причина)…", w=260)
+        self._search.pack(side='right', padx=(0, 6))
+        self._search.bind('<KeyRelease>', lambda e: self._fill())
+        r1 = tk.Frame(bar, bg=C['card']); r1.pack(fill='x', padx=14, pady=(2, 12))
+        lbl(r1, "Період:", 11).pack(side='left', padx=(0, 6))
+        self._b_from = btn_fit(r1, "", lambda: self._pick('from'), C['card2'], pad=22, size=10, height=34)
+        self._b_from.pack(side='left', padx=(0, 4))
+        lbl(r1, "—", 11).pack(side='left', padx=4)
+        self._b_to = btn_fit(r1, "", lambda: self._pick('to'), C['card2'], pad=22, size=10, height=34)
+        self._b_to.pack(side='left', padx=(4, 10))
+        btn_fit(r1, "📊 Сформувати", self._load, C['accent'], pad=26, size=10, height=34).pack(side='left', padx=3)
+        btn_fit(r1, "➕ Накласти штраф", self._add_fine, C['orange'] if 'orange' in C else C['yellow'],
+                pad=22, size=10, height=34).pack(side='left', padx=(14, 3))
+        btn_fit(r1, "🗑 Видалити вибраний", self._delete, C['red'], pad=22, size=10, height=34).pack(side='left', padx=3)
+        self._info = lbl(bar, "", 10, color=C['text2']); self._info.pack(anchor='w', padx=14, pady=(0, 10))
+        self._upd_btns()
+        f, t = mktree(self, ('dt', 'room', 'guest', 'reason', 'detail', 'amount', 'who', 'src'), 20,
+                      [130, 80, 190, 200, 220, 100, 150, 150])
+        for c_, h_ in (('dt', 'Дата/час'), ('room', 'Номер'), ('guest', 'Гість'), ('reason', 'Причина'),
+                       ('detail', 'Деталі'), ('amount', 'Сума'), ('who', 'Рецепціоніст / касир'), ('src', 'Звідки')):
+            t.heading(c_, text=h_)
+        f.pack(fill='both', expand=True, padx=12, pady=(0, 12))
+        self.tree = t
+        t.tag_configure('total', background='#26304f', foreground='#ffd54f')
+
+    def _add_fine(self):
+        """Вибір номера / бані / бесідки / альтанки → стандартний діалог штрафу."""
+        try:
+            from app.utils.db import query as _qf
+            objs = _qf("""SELECT r.id, r.number, COALESCE(c.name, '') AS cat_name, r.status
+                           FROM rooms r LEFT JOIN room_categories c ON c.id = r.category_id""", (), fetch='all') or []
+        except Exception:
+            try:
+                objs = _qf("SELECT id, number, COALESCE(cat_name,'') AS cat_name, status FROM rooms", (), fetch='all') or []
+            except Exception as e:
+                log_error("FinesFrame._add_fine", e)
+                messagebox.showerror("Помилка", str(e)); return
+        def _k(o):
+            n = str(o.get('number') or '')
+            return (0, int(n), n) if n.isdigit() else (1, 0, n)
+        objs = sorted(objs, key=_k)
+        win = dlg_win(self, "⚠️ Накласти штраф — оберіть об'єкт", "460x560")
+        top = card(win); top.pack(fill='x', padx=10, pady=(10, 4))
+        lbl(top, "Оберіть номер, баню, бесідку чи альтанку", 13, True).pack(padx=12, pady=(10, 4))
+        se = ent(top, "🔍 Пошук…", w=380); se.pack(padx=12, pady=(0, 10))
+        f, t = mktree(win, ('number', 'cat', 'status'), 14, [150, 190, 100])
+        for c_, h_ in (('number', 'Назва / номер'), ('cat', 'Категорія'), ('status', 'Статус')):
+            t.heading(c_, text=h_)
+        f.pack(fill='both', expand=True, padx=10, pady=4)
+        by_id = {}
+        def _fill(*_):
+            q = (se.get() or '').strip().lower()
+            if q.startswith('🔍'): q = ''
+            t.delete(*t.get_children())
+            for o in objs:
+                nm = str(o.get('number') or ''); ct = str(o.get('cat_name') or '')
+                if q and q not in f"{nm} {ct}".lower(): continue
+                by_id[str(o['id'])] = o
+                t.insert('', 'end', iid=str(o['id']),
+                         values=(_rn(nm), ct, STATUS_UA.get(o.get('status'), o.get('status') or '')))
+        se.bind('<KeyRelease>', _fill); _fill()
+        def _go(_e=None):
+            sel = t.selection()
+            if not sel:
+                messagebox.showwarning("", "Оберіть об'єкт у списку", parent=win); return
+            o = by_id.get(sel[0])
+            win.destroy()
+            if o: _open_fine_dlg(self, dict(o), self._load)
+        t.bind('<Double-1>', _go)
+        bf = tk.Frame(win, bg=C['bg']); bf.pack(fill='x', padx=10, pady=8)
+        btn(bf, "⚠️ Далі — штраф", _go, C['red'], 190, height=40).pack(side='left', padx=8)
+        btn(bf, "✖ Скасувати", win.destroy, C['card2'], 110, height=40).pack(side='left')
+
+    def _upd_btns(self):
+        try:
+            self._b_from.configure(text=f"📅 {self._df.strftime('%d.%m.%Y')}")
+            self._b_to.configure(text=f"📅 {self._dt.strftime('%d.%m.%Y')}")
+        except Exception: pass
+
+    def _pick(self, which):
+        def _on(d):
+            if which == 'from': self._df = d
+            else: self._dt = d
+            self._upd_btns(); self._load()
+        _pick_date_popup(self, self._df if which == 'from' else self._dt, _on)
+
+    def _load(self):
+        rows = []
+        try:
+            _ensure_fine_cols()
+            from app.utils.db import get_conn as _gcf
+            with _gcf() as _c:
+                with _c.cursor() as _cur:
+                    _cur.execute("""
+                        SELECT rf.id, 'rf', rf.created_at AT TIME ZONE 'UTC' AT TIME ZONE 'Europe/Kyiv',
+                               rf.room_number,
+                               COALESCE((SELECT g.name FROM bookings b LEFT JOIN guests g ON g.id=b.guest_id
+                                         WHERE b.room_id = rf.room_id AND b.check_in <= rf.created_at::date
+                                           AND (b.check_out >= rf.created_at::date OR b.status='checkedin')
+                                           AND b.status IN ('checkedin','checkedout','completed')
+                                         ORDER BY b.check_in DESC LIMIT 1), '—'),
+                               COALESCE(rf.reason,''), COALESCE(rf.note,''), COALESCE(rf.amount,0), 'Журнал штрафів',
+                               COALESCE(NULLIF(rf.created_by,''), (SELECT COALESCE(NULLIF(s3.full_name,''), s3.username) FROM shifts s3
+                                         WHERE s3.opened_at <= rf.created_at
+                                           AND (s3.closed_at IS NULL OR s3.closed_at >= rf.created_at)
+                                         ORDER BY s3.opened_at DESC LIMIT 1), '—')
+                        FROM room_fines rf
+                        WHERE (rf.created_at AT TIME ZONE 'UTC' AT TIME ZONE 'Europe/Kyiv')::date BETWEEN %s AND %s
+                        UNION ALL
+                        SELECT so.id, 'so', so.created_at AT TIME ZONE 'UTC' AT TIME ZONE 'Europe/Kyiv',
+                               COALESCE(r.number,'—'), COALESCE(g.name,'—'),
+                               COALESCE(NULLIF(split_part(so.note,':',2),''), 'Штраф'),
+                               COALESCE(NULLIF(substr(so.note, length(split_part(so.note,':',1))+length(split_part(so.note,':',2))+3),''), ''),
+                               COALESCE(so.total,0), 'У рахунку бронювання',
+                               COALESCE(NULLIF(so.created_by,''), (SELECT COALESCE(NULLIF(s3.full_name,''), s3.username) FROM shifts s3
+                                         WHERE s3.opened_at <= so.created_at
+                                           AND (s3.closed_at IS NULL OR s3.closed_at >= so.created_at)
+                                         ORDER BY s3.opened_at DESC LIMIT 1), '—')
+                        FROM service_orders so
+                        LEFT JOIN bookings b ON b.id = so.booking_id
+                        LEFT JOIN rooms r ON r.id = COALESCE(b.room_id, so.room_id)
+                        LEFT JOIN guests g ON g.id = b.guest_id
+                        WHERE so.note LIKE 'fine%%'
+                          AND (so.created_at AT TIME ZONE 'UTC' AT TIME ZONE 'Europe/Kyiv')::date BETWEEN %s AND %s
+                        ORDER BY 3 DESC
+                    """, (self._df, self._dt, self._df, self._dt))
+                    rows = list(_cur.fetchall())
+        except Exception as e:
+            log_error("FinesFrame._load", e)
+            messagebox.showerror("Помилка", f"Не вдалось завантажити штрафи:\n{e}")
+        self._rows = rows
+        self._fill()
+
+    def _fill(self):
+        t = self.tree
+        t.delete(*t.get_children())
+        q = (self._search.get() or '').strip().lower()
+        if q.startswith('🔍'): q = ''
+        total = 0.0; n = 0
+        for (rid, kind, dt_, room, guest, reason, detail, amt, src, who) in getattr(self, '_rows', []):
+            hay = f"{room} {guest} {reason} {detail} {who}".lower()
+            if q and q not in hay: continue
+            try: ds = dt_.strftime('%d.%m.%Y %H:%M')
+            except Exception: ds = str(dt_)
+            a = float(amt or 0); total += a; n += 1
+            t.insert('', 'end', iid=f"{kind}{rid}", values=(ds, _rn(room) if room and room != '—' else '—',
+                     guest, reason, detail, f"{a:.0f}₴", who, src))
+        if n:
+            t.insert('', 'end', iid='_total', tags=('total',),
+                     values=('ВСЬОГО', '', f"Штрафів: {n}", '', '', f"{total:.0f}₴", '', ''))
+        try: self._info.configure(text=f"Штрафів: {n}  ·  Сума: {total:.0f}₴")
+        except Exception: pass
+
+    def _delete(self):
+        sel = [i for i in self.tree.selection() if i != '_total']
+        if not sel:
+            messagebox.showwarning("", "Оберіть штраф у таблиці"); return
+        if not messagebox.askyesno("Видалити?", f"Видалити вибрані штрафи ({len(sel)})?"): return
+        try:
+            from app.utils.db import get_conn as _gcd
+            with _gcd() as _c:
+                with _c.cursor() as _cur:
+                    for iid in sel:
+                        if iid.startswith('rf'):
+                            _cur.execute("DELETE FROM room_fines WHERE id=%s", (int(iid[2:]),))
+                        elif iid.startswith('so'):
+                            _cur.execute("DELETE FROM service_orders WHERE id=%s AND note LIKE 'fine%%'", (int(iid[2:]),))
+                _c.commit()
+        except Exception as e:
+            log_error("FinesFrame._delete", e)
+            messagebox.showerror("Помилка", str(e)); return
+        self._load()
 
 
 class RoomPricesFrame(tk.Frame):
