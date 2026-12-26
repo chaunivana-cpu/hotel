@@ -117,7 +117,7 @@ import time as _time_mod
 import queue as _queue_mod
 import traceback as _tb_mod
 
-APP_VERSION = "2.1.4"  # Версія — змінюйте при кожному оновленні
+APP_VERSION = "2.1.9"  # Версія — змінюйте при кожному оновленні
 SYNC_INTERVAL = 60    # секунд між автосинхронізаціями
 
 # За рішенням: при збої зв'язку з сервером програма повинна показувати
@@ -9509,6 +9509,7 @@ _NAV_ICON_COLORS = {
     "menuupd":    "#E8A24F",
     "roomprices": "#52C97A",
     "fines":      "#E0686C",
+    "extensions": "#4FB8D6",
     "chat":       "#4FC3F7",
     "settings":   "#9AA5B1",
 }
@@ -15084,6 +15085,7 @@ class HotelApp(ctk.CTk):
             'menuupd': MenuUpdateFrame,
             'roomprices': RoomPricesFrame,
             'fines': FinesFrame,
+            'extensions': ExtensionsFrame,
             'chat': ChatFrame,
             'invoices': InvoicesFrame,
             'settings': SettingsFrame,
@@ -16395,6 +16397,38 @@ class DashboardFrame(tk.Frame):
                     if _shared_conn is None:
                         raise RuntimeError("Немає з'єднання з БД")
                     with _shared_conn.cursor() as _dcur:
+                            # 🎁 Безкоштовне проживання не буває «простроченим»: якщо гість не виселився,
+                            # бронювання автоматично продовжується на добу (виїзд = завтра).
+                            try:
+                                _dcur.execute(
+                                    "SELECT id, room_id, check_out FROM bookings "
+                                    "WHERE status='checkedin' AND COALESCE(free_stay, FALSE) IS TRUE "
+                                    "AND check_out <= %s::date", (str(today),))
+                                _fs_old = _dcur.fetchall()
+                                if _fs_old:
+                                    _dcur.execute(
+                                        "CREATE TABLE IF NOT EXISTS booking_extensions ("
+                                        "id SERIAL PRIMARY KEY, booking_id INT, room_id INT, "
+                                        "old_check_out DATE, new_check_out DATE, kind TEXT, "
+                                        "created_at TIMESTAMPTZ DEFAULT NOW())")
+                                    _new_co = date.fromisoformat(str(today)) + timedelta(days=1)
+                                    for _bid_o, _rid_o, _co_o in _fs_old:
+                                        _line = (f"[Авто-продовження безкоштовного проживання: виїзд "
+                                                 f"{_co_o.strftime('%d.%m.%Y')} → {_new_co.strftime('%d.%m.%Y')}, "
+                                                 f"зафіксовано {str(today)}]")
+                                        _dcur.execute(
+                                            "UPDATE bookings SET check_out=%s, "
+                                            "notes = CASE WHEN COALESCE(notes,'')='' THEN %s ELSE notes || E'\\n' || %s END "
+                                            "WHERE id=%s", (_new_co, _line, _line, _bid_o))
+                                        _dcur.execute(
+                                            "INSERT INTO booking_extensions(booking_id, room_id, old_check_out, new_check_out, kind) "
+                                            "VALUES (%s,%s,%s,%s,'free_auto')", (_bid_o, _rid_o, _co_o, _new_co))
+                                    log_info(f"Безкоштовне проживання: автопродовжено {len(_fs_old)} бронювань на добу")
+                                _shared_conn.commit()
+                            except Exception as _e_fs:
+                                try: _shared_conn.rollback()
+                                except Exception: pass
+                                log_error("Dashboard: автопродовження безкоштовного проживання", _e_fs)
                             _dcur.execute("SELECT id, status FROM rooms")
                             _cols = [d[0] for d in _dcur.description]
                             db_statuses = {row[0]: row[1] for row in _dcur.fetchall()}
@@ -22711,6 +22745,7 @@ class CheckedinFrame(tk.Frame):
         ]
         if self.user.get('role') in ('admin', 'manager'):
             _btns.append(("✏️ Редагувати заселення", self._edit_checkin, '#9b59b6'))
+        _btns.append(("🔄 Продовження", self._ext_history, '#2e86ab'))
         for txt,cmd,color in _btns:
             btn(bot,txt,cmd,color,120).pack(side='left',padx=4,pady=8)
 
@@ -23442,6 +23477,19 @@ class CheckedinFrame(tk.Frame):
     def _open(self):
         bid=self._sel()
         if bid: BookingDetailDlg(self,bid,on_close=self._load)
+
+    def _ext_history(self):
+        """Історія щоденних автопродовжень безкоштовного проживання (обраного гостя або всіх)."""
+        bid = None
+        try:
+            s_ = self.tree.selection()
+            if s_ and not str(s_[0]).startswith('__hdr_'):
+                bid = int(str(s_[0]).split('__')[0])
+        except Exception:
+            bid = None
+        win = dlg_win(self, "🔄 Продовження проживання" + (f" — бронювання #{bid}" if bid else " — усі"), "1060x600")
+        fr = ExtensionsFrame(win, self.user, booking_id=bid)
+        fr.pack(fill='both', expand=True)
 
     def _edit_checkin(self):
         """Відкрити картку заселення одразу у режимі редагування (адмін/менеджер):
@@ -46312,6 +46360,141 @@ class FinesFrame(tk.Frame):
             log_error("FinesFrame._delete", e)
             messagebox.showerror("Помилка", str(e)); return
         self._load()
+
+
+class ExtensionsFrame(tk.Frame):
+    """Вкладка «Продовження»: історія автопродовжень безкоштовного проживання (таблиця booking_extensions)."""
+    def __init__(self, parent, user, booking_id=None):
+        super().__init__(parent, bg=C['bg'])
+        self.user = user
+        self._bid = booking_id
+        import datetime as _d
+        self._df = _d.date(2020, 1, 1) if booking_id else _d.date.today().replace(day=1)
+        self._dt = _d.date.today() + _d.timedelta(days=1)
+        self._rows = []
+        self._build()
+        self.after(60, self._load)
+
+    def _build(self):
+        bar = card(self); bar.pack(fill='x', pady=(0, 8), padx=12)
+        top = tk.Frame(bar, bg=C['card']); top.pack(fill='x', padx=14, pady=(12, 6))
+        tl = tk.Frame(top, bg=C['card']); tl.pack(side='left')
+        lbl(tl, "🔄  Продовження проживання", 20, True).pack(anchor='w')
+        lbl(tl, "Безкоштовне проживання продовжується щодня автоматично: кожна доба — окремий рядок.",
+            10, color=C['text2']).pack(anchor='w')
+        refresh_btn(top, self._load, side='right', padx=(6, 0), pady=0)
+        btn_fit(top, "🖨 Друк", lambda: _print_tree_table(self.tree, "Продовження проживання", self.user),
+                C['card2'], pad=22, size=10, height=34).pack(side='right', padx=(6, 0))
+        self._search = ent(top, "🔍 Пошук (номер, гість)…", w=240)
+        self._search.pack(side='right', padx=(0, 6))
+        self._search.bind('<KeyRelease>', lambda e: self._fill())
+        r1 = tk.Frame(bar, bg=C['card']); r1.pack(fill='x', padx=14, pady=(2, 12))
+        lbl(r1, "Період:", 11).pack(side='left', padx=(0, 6))
+        self._b_from = btn_fit(r1, "", lambda: self._pick('from'), C['card2'], pad=22, size=10, height=34)
+        self._b_from.pack(side='left', padx=(0, 4))
+        lbl(r1, "—", 11).pack(side='left', padx=4)
+        self._b_to = btn_fit(r1, "", lambda: self._pick('to'), C['card2'], pad=22, size=10, height=34)
+        self._b_to.pack(side='left', padx=(4, 10))
+        btn_fit(r1, "📊 Сформувати", self._load, C['accent'], pad=26, size=10, height=34).pack(side='left', padx=3)
+        self._info = lbl(bar, "", 10, color=C['text2']); self._info.pack(anchor='w', padx=14, pady=(0, 10))
+        self._upd_btns()
+        f, t = mktree(self, ('day', 'room', 'guest', 'old', 'new', 'kind', 'dt'), 20,
+                      [110, 100, 210, 120, 120, 230, 150])
+        for c_, h_ in (('day', 'Доба (дата)'), ('room', 'Номер'), ('guest', 'Гість'),
+                       ('old', 'Виїзд був'), ('new', 'Виїзд став'), ('kind', 'Тип'), ('dt', 'Зафіксовано')):
+            t.heading(c_, text=h_)
+        f.pack(fill='both', expand=True, padx=12, pady=(0, 12))
+        self.tree = t
+
+    def _upd_btns(self):
+        try:
+            self._b_from.configure(text=f"📅 {self._df.strftime('%d.%m.%Y')}")
+            self._b_to.configure(text=f"📅 {self._dt.strftime('%d.%m.%Y')}")
+        except Exception: pass
+
+    def _pick(self, which):
+        def _on(d):
+            if which == 'from': self._df = d
+            else: self._dt = d
+            self._upd_btns(); self._load()
+        _pick_date_popup(self, self._df if which == 'from' else self._dt, _on)
+
+    def _load(self):
+        rows = []
+        try:
+            from app.utils.db import get_conn as _gce
+            with _gce() as _c:
+                with _c.cursor() as _cur:
+                    _cur.execute("CREATE TABLE IF NOT EXISTS booking_extensions ("
+                                 "id SERIAL PRIMARY KEY, booking_id INT, room_id INT, "
+                                 "old_check_out DATE, new_check_out DATE, kind TEXT, "
+                                 "created_at TIMESTAMPTZ DEFAULT NOW())")
+                    _cur.execute("""
+                        SELECT e.created_at AT TIME ZONE 'UTC' AT TIME ZONE 'Europe/Kyiv',
+                               COALESCE(r.number, '—'), COALESCE(g.name, '—'),
+                               e.old_check_out, e.new_check_out, COALESCE(e.kind, ''), e.booking_id
+                        FROM booking_extensions e
+                        LEFT JOIN bookings b ON b.id = e.booking_id
+                        LEFT JOIN rooms r ON r.id = e.room_id
+                        LEFT JOIN guests g ON g.id = b.guest_id
+                        WHERE (%s::int IS NULL OR e.booking_id = %s::int)
+                        ORDER BY e.created_at DESC, e.id DESC""", (self._bid, self._bid))
+                    rows = list(_cur.fetchall())
+                _c.commit()
+        except Exception as e:
+            log_error("ExtensionsFrame._load", e)
+            messagebox.showerror("Помилка", f"Не вдалось завантажити історію продовжень:\n{e}")
+        self._rows = rows
+        self._fill()
+
+    def _fill(self):
+        t = self.tree
+        t.delete(*t.get_children())
+        q = (self._search.get() or '').strip().lower()
+        if q.startswith('🔍'): q = ''
+        n = 0
+        def _f(d):
+            try: return d.strftime('%d.%m.%Y')
+            except Exception: return str(d or '')
+        import datetime as _dd
+        days = []
+        for (dt_, room, guest, old, new, kind, bid_) in self._rows:
+            if q and q not in f"{room} {guest}".lower(): continue
+            try: ds = dt_.strftime('%d.%m.%Y %H:%M')
+            except Exception: ds = str(dt_)
+            kind_ua = {'free_auto': 'Авто: безкоштовне проживання'}.get(kind, kind)
+            # одне записане продовження може охоплювати кілька діб — розкладаємо «день у день»
+            try:
+                d0, d1 = old, new
+                while d0 < d1:
+                    days.append((d0, room, guest, d0, d0 + _dd.timedelta(days=1), kind_ua, ds, bid_))
+                    d0 += _dd.timedelta(days=1)
+            except Exception:
+                days.append((old, room, guest, old, new, kind_ua, ds, bid_))
+        # групуємо по гостю (бронюванню): рядок-заголовок гостя, під ним — доби продовження по порядку
+        groups = {}
+        for it in days:
+            day = it[0]
+            try:
+                if day < self._df or day > self._dt: continue
+            except Exception: pass
+            groups.setdefault(it[7], []).append(it)
+        def _gkey(kv):
+            r_ = str(kv[1][0][1])
+            return (0, int(r_), r_) if r_.isdigit() else (1, 0, r_)
+        t.tag_configure('grp', background='#2c3a63', foreground='#ffd54f', font=('Segoe UI', 10, 'bold'))
+        for gi, (gbid, items) in enumerate(sorted(groups.items(), key=_gkey)):
+            items.sort(key=lambda x: str(x[0]))
+            room, guest = items[0][1], items[0][2]
+            t.insert('', 'end', iid=f"g{gi}", tags=('grp',),
+                     values=('', _rn(room) if room != '—' else '—', guest, _f(items[0][3]), _f(items[-1][4]),
+                             f"Діб продовження: {len(items)}", ''))
+            for (day, room_, guest_, o_, n_, kind_ua, ds, bid_) in items:
+                t.insert('', 'end', iid=f"g{gi}_{n}",
+                         values=(_f(day), _rn(room_) if room_ != '—' else '—', guest_, _f(o_), _f(n_), kind_ua, ds))
+                n += 1
+        try: self._info.configure(text=f"Діб продовження: {n}")
+        except Exception: pass
 
 
 class RoomPricesFrame(tk.Frame):
