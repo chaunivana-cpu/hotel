@@ -117,7 +117,7 @@ import time as _time_mod
 import queue as _queue_mod
 import traceback as _tb_mod
 
-APP_VERSION = "2.1.3"  # Версія — змінюйте при кожному оновленні
+APP_VERSION = "2.1.4"  # Версія — змінюйте при кожному оновленні
 SYNC_INTERVAL = 60    # секунд між автосинхронізаціями
 
 # За рішенням: при збої зв'язку з сервером програма повинна показувати
@@ -15899,7 +15899,7 @@ class DashboardFrame(tk.Frame):
             tk.Frame(_lf, bg=_lc, width=14, height=14).pack(side='left', padx=(0, 5))
             tk.Label(_lf, text=_lt, bg=C['bg'], fg='#d0d4e4', font=('Segoe UI', 9)).pack(side='left')
         # Чия зміна і відколи триває — в одному рядку зі «Статус номерів»
-        self._shift_lbl = lbl(_st_row, f"👤 {self.user.get('full_name','')}", 11, color='#ffffff')
+        self._shift_lbl = lbl(_st_row, f"👤 {self.user.get('full_name','')}", 11, True, C['green'])
         self._shift_lbl.pack(side='left', padx=(18, 0))
         # Якщо при відкритті зміни вікно внесення коштів не спрацювало — можна внести тут
         _app = self.winfo_toplevel()
@@ -16828,7 +16828,8 @@ class DashboardFrame(tk.Frame):
         except Exception:
             pass
         try:
-            self._shift_lbl.configure(text=f"👤 {self.user.get('full_name','')}  |  Зміна {shift_label}")
+            self._shift_lbl.configure(text=f"👤 {self.user.get('full_name','')}  |  Зміна {shift_label}",
+                                      text_color=C['green'])
             self._set_shift_buttons(str(shift_label).strip() != '—')
         except Exception:
             pass
