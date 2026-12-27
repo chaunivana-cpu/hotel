@@ -117,7 +117,7 @@ import time as _time_mod
 import queue as _queue_mod
 import traceback as _tb_mod
 
-APP_VERSION = "2.2.4"  # Версія — змінюйте при кожному оновленні
+APP_VERSION = "2.2.5"  # Версія — змінюйте при кожному оновленні
 SYNC_INTERVAL = 60    # секунд між автосинхронізаціями
 
 # За рішенням: при збої зв'язку з сервером програма повинна показувати
@@ -16528,7 +16528,8 @@ class DashboardFrame(tk.Frame):
                                 r['tile_dates'] = f"{_t_from}–{_t_to}"
                                 r['tile_tip'] = (f"{_lbl_st}\n{_fd}\n" if _fd else f"{_lbl_st}\n") + f"Час: {_t_from}–{_t_to}\nДо: {_t_to}"
                     else:
-                        r['tile_dates'] = ''; r['tile_tip'] = ''
+                        r['tile_dates'] = 'Вільний' if r.get('status') == 'free' else ''
+                        r['tile_tip'] = ''
             except Exception as _sync_err:
                 log_error("Dashboard: помилка синхронізації статусів", _sync_err)
 
@@ -16995,7 +16996,7 @@ class DashboardFrame(tk.Frame):
                 _ov0 = _overdue_by_room.get(str(r.get('number','')))
                 _ov0_on = bool(_ov0) and r.get('status') not in ('free', 'cleaning', 'repair')
                 cell._ov_tip = _tile_overdue_texts(_ov0)[1] if _ov0_on else ''
-                dt_l = tk.Label(cell, text=('' if _ov0_on else r.get('tile_dates', '')), bg=color, fg='#f4f4f4',
+                dt_l = tk.Label(cell, text=r.get('tile_dates', ''), bg=color, fg='#f4f4f4',
                                 font=('Segoe UI', getattr(self, '_dt_sz', 8)), padx=0, pady=0)
                 cell._dt_lbl = dt_l
                 _tile_dt_place(dt_l)
@@ -17242,7 +17243,7 @@ class DashboardFrame(tk.Frame):
                             _ovu = _overdue_by_room2.get(str(r.get('number','')))
                             _ovu_on = bool(_ovu) and r.get('status') not in ('free', 'cleaning', 'repair')
                             cell._ov_tip = _tile_overdue_texts(_ovu)[1] if _ovu_on else ''
-                            _dtl2.configure(bg=new_color, text=('' if _ovu_on else r.get('tile_dates', '')))
+                            _dtl2.configure(bg=new_color, text=r.get('tile_dates', ''))
                             _tile_dt_place(_dtl2)
                         # Оновлюємо/видаляємо бейдж прострочення
                         for _w in cell.winfo_children():
