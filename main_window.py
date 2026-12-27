@@ -117,7 +117,7 @@ import time as _time_mod
 import queue as _queue_mod
 import traceback as _tb_mod
 
-APP_VERSION = "2.1.9"  # Версія — змінюйте при кожному оновленні
+APP_VERSION = "2.2.4"  # Версія — змінюйте при кожному оновленні
 SYNC_INTERVAL = 60    # секунд між автосинхронізаціями
 
 # За рішенням: при збої зв'язку з сервером програма повинна показувати
@@ -24911,6 +24911,192 @@ class ServicePicker(ctk.CTkFrame):
         return 'break'
 
 
+
+def _stay_timeline(bid, b=None, pays=None):
+    """Повна хронологія перебування за бронюванням: заселення, платежі, залог, продовження
+    (ручні й автоматичні), переселення, послуги/покупки, штрафи, виселення.
+    Повертає список dict: ts, kind, icon, title, detail, amount, who."""
+    from app.utils.db import query as _q
+    import re as _re
+    try: _ensure_fine_cols()
+    except Exception: pass
+    ev = []
+    try:
+        if not b:
+            from app.modules.logic import get_booking as _gb_tl
+            b = _gb_tl(bid)
+    except Exception as e:
+        log_error("_stay_timeline booking", e)
+    if not b:
+        try:
+            b = (_q("SELECT * FROM bookings WHERE id=%s", (bid,), fetch='all') or [None])[0]
+        except Exception as e:
+            log_error("_stay_timeline booking2", e)
+    if not b:
+        log_info(f"_stay_timeline #{bid}: бронювання не знайдено")
+        return ev
+    b = dict(b)
+
+    def _shift_who(ts_expr, params):
+        try:
+            r_ = _q("SELECT COALESCE(NULLIF(s.full_name,''), s.username) AS w FROM shifts s "
+                    f"WHERE s.opened_at <= {ts_expr} AND (s.closed_at IS NULL OR s.closed_at >= {ts_expr}) "
+                    "ORDER BY s.opened_at DESC LIMIT 1", params, fetch='all') or []
+            return str(r_[0]['w']) if r_ and r_[0].get('w') else ''
+        except Exception:
+            return ''
+    room_id = b.get('room_id')
+    def _ts(v):
+        return str(v or '')[:16].replace('T', ' ')
+    # заселення
+    try:
+        _m = _re.search(r"Фактичне заселення:\s*(\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2})", str(b.get('notes') or ''))
+        _t_in = _m.group(1).replace('T', ' ') if _m else (_ts(b.get('created_at')) or str(b.get('check_in'))[:10] + ' 00:00')
+        _who_in = ''
+        if b.get('created_at'):
+            _who_in = _shift_who("%s::timestamptz", (b.get('created_at'),) * 2)
+        ev.append({'ts': _t_in, 'kind': 'in', 'icon': '🛎', 'title': 'Заселення',
+                   'detail': f"заплановано {str(b.get('check_in'))[:10]} → {str(b.get('check_out'))[:10]}, "
+                             f"{float(b.get('price_per_day') or 0):.0f}₴/добу", 'amount': None, 'who': _who_in})
+    except Exception as e:
+        log_error("_stay_timeline in", e)
+    # платежі (разом із залогом, поверненнями та оплатою продовжень)
+    try:
+        _who_map = {}
+        try:
+            for w_ in (_q("SELECT p.id, COALESCE(NULLIF(s.full_name,''), s.username) AS who FROM payments p "
+                          "LEFT JOIN shifts s ON s.id = p.shift_id WHERE p.booking_id=%s", (bid,), fetch='all') or []):
+                _who_map[w_['id']] = w_.get('who')
+        except Exception as e:
+            log_error("_stay_timeline paywho", e)
+        try:
+            if pays is not None:
+                _pays = list(pays)
+            else:
+                from app.modules.logic import get_payments as _gp_tl
+                _pays = list(_gp_tl(bid) or [])
+        except Exception as e:
+            log_error("_stay_timeline get_payments", e)
+            _pays = list(_q("SELECT * FROM payments WHERE booking_id=%s ORDER BY created_at", (bid,), fetch='all') or [])
+        for r in _pays:
+            r = dict(r); r['who'] = _who_map.get(r.get('id')) or ''
+            note = str(r.get('note') or '')
+            nl = note.lower()
+            amt = float(r.get('amount') or 0)
+            if 'залог' in nl or 'deposit' in nl:
+                ic, kd = ('↩️', 'depret') if ('поверн' in nl or amt < 0) else ('🔐', 'dep')
+            elif 'продовж' in nl:
+                ic, kd = '🔄', 'ext'
+            elif 'поверн' in nl or amt < 0:
+                ic, kd = '↩️', 'refund'
+            else:
+                ic, kd = '💵', 'pay'
+            m_ = str(r.get('method') or '')
+            ev.append({'ts': _ts(r.get('created_at')), 'kind': kd, 'icon': ic,
+                       'title': note or 'Платіж', 'detail': {'cash': 'готівка', 'card': 'картка', 'transfer': 'переказ'}.get(m_, m_),
+                       'amount': amt, 'who': str(r.get('who') or '')})
+    except Exception as e:
+        log_error("_stay_timeline pay", e)
+    def _shift_day(d):
+        w = _shift_who("%s::timestamp", (f"{d.strftime('%Y-%m-%d')} 12:00:00",) * 2)
+        if w: return w
+        try:
+            r_ = _q("SELECT COALESCE(NULLIF(s.full_name,''), s.username) AS w FROM shifts s "
+                    "WHERE s.opened_at::date <= %s::date AND COALESCE(s.closed_at, NOW())::date >= %s::date "
+                    "ORDER BY s.opened_at DESC LIMIT 1", (d, d), fetch='all') or []
+            return str(r_[0]['w']) if r_ and r_[0].get('w') else ''
+        except Exception:
+            return ''
+    # прострочені (додаткові) доби — гість не виселений, доба йде в борг
+    try:
+        import datetime as _dd2
+        if str(b.get('status')) == 'checkedin' and not b.get('free_stay'):
+            _co = b.get('check_out')
+            _co = _co if hasattr(_co, 'year') else _dd2.date.fromisoformat(str(_co)[:10])
+            _today = _dd2.date.today()
+            _d = _co
+            while _d < _today:
+                ev.append({'ts': f"{_d.strftime('%Y-%m-%d')} 12:00", 'kind': 'overdue', 'icon': '⏳',
+                           'title': f"Додаткова доба (не виселений): {_d.strftime('%d.%m.%Y')} → "
+                                    f"{(_d + _dd2.timedelta(days=1)).strftime('%d.%m.%Y')}",
+                           'detail': 'іде в борг', 'amount': float(b.get('price_per_day') or 0),
+                           'who': _shift_day(_d)})
+                _d += _dd2.timedelta(days=1)
+    except Exception as e:
+        log_error("_stay_timeline overdue", e)
+    # автоматичні продовження безкоштовного проживання (по добах)
+    try:
+        import datetime as _dd
+        for r in (_q("SELECT old_check_out, new_check_out, created_at FROM booking_extensions "
+                     "WHERE booking_id=%s ORDER BY id", (bid,), fetch='all') or []):
+            d0, d1 = r['old_check_out'], r['new_check_out']
+            while d0 < d1:
+                ev.append({'ts': f"{d0.strftime('%Y-%m-%d')} 12:00", 'kind': 'autoext', 'icon': '🔄',
+                           'title': f"Автопродовження (безкоштовне): виїзд {d0.strftime('%d.%m.%Y')} → "
+                                    f"{(d0 + _dd.timedelta(days=1)).strftime('%d.%m.%Y')}",
+                           'detail': 'на 1 добу', 'amount': None,
+                           'who': ('авто · ' + _shift_day(d0)) if _shift_day(d0) else 'авто'})
+                d0 += _dd.timedelta(days=1)
+    except Exception as e:
+        log_error("_stay_timeline autoext", e)
+    # переселення
+    try:
+        for r in (_q("SELECT moved_at, from_room_number, to_room_number, reason, moved_by FROM booking_moves "
+                     "WHERE booking_id=%s ORDER BY id", (bid,), fetch='all') or []):
+            ev.append({'ts': _ts(r.get('moved_at')), 'kind': 'move', 'icon': '🔁',
+                       'title': f"Переселення: {_rn(r.get('from_room_number'))} → {_rn(r.get('to_room_number'))}",
+                       'detail': str(r.get('reason') or ''), 'amount': None, 'who': str(r.get('moved_by') or '')})
+    except Exception as e:
+        log_error("_stay_timeline move", e)
+    # послуги / покупки та штрафи в рахунку
+    try:
+        for r in (_q("SELECT so.created_at, COALESCE(sv.name, so.note, '?') AS name, so.quantity AS qty, so.price AS price, "
+                     "so.total AS total, so.note AS note, COALESCE(so.created_by,'') AS who "
+                     "FROM service_orders so LEFT JOIN services sv ON sv.id = so.service_id "
+                     "WHERE so.booking_id=%s ORDER BY so.created_at, so.id", (bid,), fetch='all') or []):
+            note = str(r.get('note') or '')
+            if note.lower().startswith('deposit'):
+                continue
+            if note.lower().startswith('fine'):
+                parts = note.split(':', 2)
+                reason = parts[1] if len(parts) > 1 and parts[1] else 'Штраф'
+                det = parts[2] if len(parts) > 2 else ''
+                ev.append({'ts': _ts(r.get('created_at')), 'kind': 'fine', 'icon': '⚠️', 'title': f"Штраф: {reason}",
+                           'detail': det, 'amount': float(r.get('total') or 0), 'who': str(r.get('who') or '')})
+            else:
+                q_ = float(r.get('qty') or 1)
+                ev.append({'ts': _ts(r.get('created_at')), 'kind': 'svc', 'icon': '🛒',
+                           'title': f"{_fix_mojibake(str(r.get('name') or '?'))} × {q_:g}",
+                           'detail': f"по {float(r.get('price') or 0):.0f}₴", 'amount': float(r.get('total') or 0),
+                           'who': str(r.get('who') or '')})
+    except Exception as e:
+        log_error("_stay_timeline svc", e)
+    # штрафи з журналу штрафів номера за період перебування
+    try:
+        if room_id:
+            _end = b.get('check_out')
+            for r in (_q("SELECT created_at, reason, note, amount, COALESCE(created_by,'') AS who FROM room_fines "
+                         "WHERE room_id=%s AND created_at::date >= %s::date "
+                         "AND created_at::date <= GREATEST(%s::date, CURRENT_DATE) ORDER BY created_at",
+                         (room_id, b.get('check_in'), _end), fetch='all') or []):
+                ev.append({'ts': _ts(r.get('created_at')), 'kind': 'fine', 'icon': '⚠️',
+                           'title': f"Штраф (журнал номера): {r.get('reason') or ''}",
+                           'detail': str(r.get('note') or ''), 'amount': float(r.get('amount') or 0),
+                           'who': str(r.get('who') or '')})
+    except Exception as e:
+        log_error("_stay_timeline fines", e)
+    # виселення
+    try:
+        if str(b.get('status')) in ('checkedout', 'completed', 'checked_out'):
+            ev.append({'ts': f"{str(b.get('check_out'))[:10]} 12:00", 'kind': 'out', 'icon': '🚪', 'title': 'Виселення',
+                       'detail': '', 'amount': None, 'who': ''})
+    except Exception:
+        pass
+    ev.sort(key=lambda x: x['ts'])
+    log_info(f"_stay_timeline #{bid}: подій {len(ev)}")
+    return ev
+
+
 class BookingDetailDlg(ctk.CTkToplevel):
     _open_dlgs = {}   # bid -> відкрите вікно (одне вікно на бронювання)
 
@@ -25028,6 +25214,10 @@ class BookingDetailDlg(ctk.CTkToplevel):
             deposits = _q("SELECT * FROM service_orders WHERE booking_id=%s AND note LIKE 'deposit%%' ORDER BY created_at", (self.bid,)) or []
             fines    = _q("SELECT * FROM service_orders WHERE booking_id=%s AND note LIKE 'fine%%' ORDER BY created_at", (self.bid,)) or []
             services = get_services() or []
+            try:
+                self._timeline = _stay_timeline(self.bid, b, pay)
+            except Exception as _e_tl:
+                log_error("BookingDetailDlg: хронологія", _e_tl); self._timeline = []; self._timeline_err = str(_e_tl)[:120]
             log_info(f"[BookingDlg #{self.bid}] _load_bg: {len(deposits)} залогів, {len(fines)} штрафів, {len(services)} послуг за {(_t.monotonic()-_t4)*1000:.0f}мс")
 
             log_info(f"[BookingDlg #{self.bid}] _load_bg: всі дані завантажено, передаю в _render через after(0)")
@@ -25171,6 +25361,10 @@ class BookingDetailDlg(ctk.CTkToplevel):
             if not b:
                 self.after(0, lambda: self._show_msg(f'❌ Бронювання #{self.bid} не знайдено'))
                 return
+            try:
+                self._timeline = _stay_timeline(self.bid, b, pay)
+            except Exception as _e_tl:
+                log_error("BookingDetailDlg: хронологія", _e_tl); self._timeline = []; self._timeline_err = str(_e_tl)[:120]
             # "Всього/Оплачено/Борг" — через ЄДИНУ функцію calc_stay_financials, а не
             # get_balance() (яка не враховує прострочені доби понад заплановану дату
             # виїзду). Раніше картка бронювання показувала СТАРИЙ (заниженй) borg,
@@ -25309,6 +25503,10 @@ class BookingDetailDlg(ctk.CTkToplevel):
             deposits = query("SELECT * FROM service_orders WHERE booking_id=%s AND note LIKE 'deposit%%' ORDER BY created_at", (self.bid,)) or []
             fines    = query("SELECT * FROM service_orders WHERE booking_id=%s AND note LIKE 'fine%%' ORDER BY created_at", (self.bid,)) or []
             services = get_services()
+            try:
+                self._timeline = _stay_timeline(self.bid, b, pay)
+            except Exception as _e_tl:
+                log_error("BookingDetailDlg: хронологія", _e_tl); self._timeline = []; self._timeline_err = str(_e_tl)[:120]
 
             # ── Всього/Оплачено/Борг — через єдину функцію calc_stay_financials ──
             # (те саме, що використовують "Виселення", "Шахматка",
@@ -25455,12 +25653,23 @@ class BookingDetailDlg(ctk.CTkToplevel):
             _l_debt = float(_fin.get('lodging_debt', 0) or 0)
             _s_debt = float(_fin.get('svc_debt', 0) or 0)
             dbf = card(scroll); dbf.pack(fill='x', pady=5)
-            lbl(dbf, "🧮  Звідки береться борг", 13, True).pack(anchor='w', padx=12, pady=(10,4))
-            def _row(txt, val=None, color=None, bold=False):
-                r = ctk.CTkFrame(dbf, fg_color='transparent'); r.pack(fill='x', padx=12, pady=1)
-                lbl(r, txt, 11, bold, color or C['text2']).pack(side='left')
-                if val is not None:
-                    lbl(r, val, 11, True, color or C['text']).pack(side='right')
+            lbl(dbf, "🧮  Зведення по проживанню: розрахунок, борг, оплати, продовження", 13, True).pack(anchor='w', padx=12, pady=(10,4))
+            _stf, _stt = mktree(dbf, ('k', 'v', 'n'), 18, [470, 150, 330])
+            for _c_, _h_ in (('k', 'Показник'), ('v', 'Значення'), ('n', 'Примітка')):
+                _stt.heading(_c_, text=_h_)
+            _stt.column('v', anchor='e')
+            _stf.pack(fill='x', padx=12, pady=(0, 10))
+            _stt.tag_configure('sum', background='#26304f', foreground='#ffd54f', font=('Segoe UI', 10, 'bold'))
+            _tag_n = {'i': 0}
+            def _row(txt, val=None, color=None, bold=False, note=''):
+                _tg = ()
+                if bold:
+                    _tg = ('sum',)
+                elif color:
+                    _tg = (f"c{str(color).lstrip('#')}",)
+                    _stt.tag_configure(_tg[0], foreground=color)
+                _tag_n['i'] += 1
+                _stt.insert('', 'end', iid=f"r{_tag_n['i']}", tags=_tg, values=(txt, val if val is not None else '', note))
             _bh, _oh = _bath_overdue_hours(b) if b.get('status') == 'checkedin' else (0.0, 0.0)
             _is_bath = ('баня:' in str(b.get('notes') or '').lower()) and _bh > 0
             if _is_bath:
@@ -25484,9 +25693,39 @@ class BookingDetailDlg(ctk.CTkToplevel):
             _row("Борг за проживання", f"{_l_debt:.0f}₴", C['red'] if _l_debt > 0 else C['gray'])
             _row("Борг за послуги", f"{_s_debt:.0f}₴", C['red'] if _s_debt > 0 else C['gray'])
             _row("РАЗОМ борг", f"{bal['debt']:.0f}₴", C['red'] if bal['debt'] > 0 else C['gray'], True)
+            # ── Хто, коли, як платив, продовження ──
+            try:
+                _tl0 = list(getattr(self, '_timeline', None) or [])
+                _fmt_d = lambda ts: f"{ts[8:10]}.{ts[5:7]}.{ts[0:4]}"
+                _in_ev = next((e for e in _tl0 if e['kind'] == 'in'), None)
+                if not _tl0:
+                    _row("⚠ Хронологію не вдалось завантажити", '', C['yellow'],
+                         note=str(getattr(self, '_timeline_err', '') or 'див. лог: _stay_timeline'))
+                _row("— ЗАСЕЛЕННЯ ТА ОПЛАТА —", None, None, True)
+                _row("Заселив (касир зміни)", (_in_ev or {}).get('who') or '—', C['text'],
+                     note=(f"{_fmt_d(_in_ev['ts'])} {_in_ev['ts'][11:16]}" if _in_ev else ''))
+                _mth = []
+                for e in _tl0:
+                    if e['kind'] in ('pay', 'ext', 'dep') and e.get('detail') and e['detail'] not in _mth:
+                        _mth.append(e['detail'])
+                _row("Метод оплати", ', '.join(_mth) or '—', C['text'])
+                _ext_ev = [e for e in _tl0 if e['kind'] in ('ext', 'autoext', 'overdue')]
+                _od = [e for e in _tl0 if e['kind'] == 'overdue']
+                _row("Продовжень (разів / діб)", str(len(_ext_ev)), C['text'])
+                if _od:
+                    _row("Додаткові доби в борг (не виселений)", f"{sum(e['amount'] or 0 for e in _od):.0f}₴", C['red'],
+                         note=f"{len(_od)} діб")
+                _row("Дати продовжень", ', '.join(_fmt_d(e['ts']) for e in _ext_ev) or '—', C['text'])
+                _row("Хто продовжував", ', '.join(dict.fromkeys(e['who'] for e in _ext_ev if e.get('who'))) or '—', C['text'])
+                for e in _ext_ev:
+                    _row(f"   {_fmt_d(e['ts'])}  {e['icon']} {e['title']}",
+                         f"{e['amount']:.0f}₴" if e.get('amount') is not None else '', C['text2'],
+                         note=(e.get('who') or '') + (f" · {e['detail']}" if e.get('detail') else ''))
+            except Exception as _e_ex:
+                log_error("BookingDetailDlg: зведення продовжень", _e_ex)
             # Список платежів — щоб було видно, що саме внесено
             if pay:
-                lbl(dbf, "Платежі:", 11, True, C['text2']).pack(anchor='w', padx=12, pady=(8,2))
+                _row("— ПЛАТЕЖІ —", None, None, True)
                 for _p in pay:
                     try:
                         _pa = float(_p.get('amount') or 0)
@@ -25499,6 +25738,48 @@ class BookingDetailDlg(ctk.CTkToplevel):
             ctk.CTkFrame(dbf, fg_color='transparent', height=8).pack()
         except Exception as _e_dbg:
             log_error("BookingDetailDlg: блок розрахунку боргу", _e_dbg)
+
+        # ── Повна історія перебування (від заселення до виселення) ─────────
+        try:
+            _tl = list(getattr(self, '_timeline', None) or [])
+            tlc = card(scroll); tlc.pack(fill='x', pady=5)
+            lbl(tlc, "📜  Історія перебування — від заселення до виселення", 13, True).pack(anchor='w', padx=12, pady=(10, 2))
+            _n_ext = sum(1 for e in _tl if e['kind'] in ('ext', 'autoext', 'overdue'))
+            _s_pay = sum(e['amount'] for e in _tl if e['kind'] in ('pay', 'ext') and e['amount'])
+            _s_svc = sum(e['amount'] for e in _tl if e['kind'] == 'svc' and e['amount'])
+            _s_fin = sum(e['amount'] for e in _tl if e['kind'] == 'fine' and e['amount'])
+            _n_mv = sum(1 for e in _tl if e['kind'] == 'move')
+            lbl(tlc, f"Продовжень: {_n_ext}  ·  Переселень: {_n_mv}  ·  Оплати: {_s_pay:.0f}₴  ·  "
+                     f"Послуги/покупки: {_s_svc:.0f}₴  ·  Штрафи: {_s_fin:.0f}₴",
+                11, False, C['text2']).pack(anchor='w', padx=12, pady=(0, 6))
+            _colors = {'in': C['accent'], 'pay': C['green'], 'ext': C['green'], 'autoext': C['yellow'],
+                       'dep': C['yellow'], 'depret': C['gray'], 'refund': C['gray'], 'move': '#16a085',
+                       'overdue': C['red'], 'svc': C['text'], 'fine': C['red'], 'out': C['accent']}
+            _hgt = max(4, min(len(_tl) + 4, 16))
+            _tf, _tt = mktree(tlc, ('dt', 'ev', 'detail', 'amount', 'who'), _hgt, [130, 330, 260, 100, 140])
+            for _c_, _h_ in (('dt', 'Дата / час'), ('ev', 'Подія'), ('detail', 'Деталі'),
+                             ('amount', 'Сума'), ('who', 'Хто / касир')):
+                _tt.heading(_c_, text=_h_)
+            _tf.pack(fill='x', padx=12, pady=(0, 8))
+            for _k_, _col_ in _colors.items():
+                _tt.tag_configure(_k_, foreground=_col_)
+            _tt.tag_configure('sum', background='#26304f', foreground='#ffd54f', font=('Segoe UI', 10, 'bold'))
+            for _i_, e in enumerate(_tl):
+                try:
+                    _d_, _t_ = e['ts'][:10], e['ts'][11:16]
+                    _ts_txt = f"{_d_[8:10]}.{_d_[5:7]}.{_d_[0:4]} {_t_}"
+                except Exception:
+                    _ts_txt = e['ts']
+                _am = f"{e['amount']:.0f}₴" if e.get('amount') is not None else ''
+                _tt.insert('', 'end', iid=f"e{_i_}", tags=(e['kind'],),
+                           values=(_ts_txt, f"{e['icon']} {e['title']}", e.get('detail') or '', _am, e.get('who') or ''))
+            if _tl:
+                for _n_, (_lb_, _vl_) in enumerate((("ПРОДОВЖЕНЬ", f"{_n_ext}"), ("ОПЛАТИ (проживання)", f"{_s_pay:.0f}₴"),
+                                                    ("ПОСЛУГИ / ПОКУПКИ", f"{_s_svc:.0f}₴"), ("ШТРАФИ", f"{_s_fin:.0f}₴"))):
+                    _tt.insert('', 'end', iid=f"sum{_n_}", tags=('sum',), values=('', _lb_, '', _vl_, ''))
+            ctk.CTkFrame(tlc, fg_color='transparent', height=8).pack()
+        except Exception as _e_tl2:
+            log_error("BookingDetailDlg: блок історії", _e_tl2)
 
         # ── Залог ─────────────────────────────────────
         df = card(scroll); df.pack(fill='x', pady=5)
