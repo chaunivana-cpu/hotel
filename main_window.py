@@ -117,7 +117,7 @@ import time as _time_mod
 import queue as _queue_mod
 import traceback as _tb_mod
 
-APP_VERSION = "2.2.5"  # Версія — змінюйте при кожному оновленні
+APP_VERSION = "2.3.0"  # Версія — змінюйте при кожному оновленні
 SYNC_INTERVAL = 60    # секунд між автосинхронізаціями
 
 # За рішенням: при збої зв'язку з сервером програма повинна показувати
@@ -9475,7 +9475,7 @@ _NAV_ITEMS = [
     ("🧺","Прибирання","cleaning"),
     ("🛏️","Номери","rooms"),
     ("💵","Каса","cashier"),
-    ("🧾","Рахунки","invoices"),
+    ("🛎","Послуги","services"),
     ("🍴","Ресторан","restaurant"),
     ("🌿","Бесідки","gazebo"),
     ("🌊","Бані","sauna"),
@@ -9500,6 +9500,7 @@ _NAV_ICON_COLORS = {
     "rooms":      "#C9A24B",
     "cashier":    "#52C97A",
     "invoices":   "#6CB4EE",
+    "services":   "#6CB4EE",
     "restaurant": "#E8915F",
     "gazebo":     "#7BC267",
     "sauna":      "#E8775F",
@@ -15085,6 +15086,7 @@ class HotelApp(ctk.CTk):
             'menuupd': MenuUpdateFrame,
             'roomprices': RoomPricesFrame,
             'fines': FinesFrame,
+            'services': ServicesFrame,
             'extensions': ExtensionsFrame,
             'chat': ChatFrame,
             'invoices': InvoicesFrame,
@@ -22651,11 +22653,9 @@ class CheckedinFrame(tk.Frame):
         tb=ctk.CTkFrame(self,fg_color=C['card']); tb.pack(fill='x',padx=15,pady=(15,5))
         lbl(tb,"🏨  Заселені гості",18,True).pack(side='left',padx=15,pady=12)
         refresh_btn(tb, self._load, side='left', padx=4, pady=10)
-        if self.user.get('role') in ('admin', 'manager'):
-            btn(tb, "⚙️ Налаштувати таблицю", self._open_layout_dlg, C['card2'], 200, height=30).pack(side='right', padx=10)
-        btn(tb, "🖨 Друк", lambda: _print_tree_table(self.tree, "Заселені гості", self.user), C['card2'], 110, height=30).pack(side='right', padx=4)
 
         flt=ctk.CTkFrame(self,fg_color=C['card']); flt.pack(fill='x',padx=15,pady=3)
+        btn(flt, "🖨 Друк", lambda: _print_tree_table(self.tree, "Заселені гості", self.user), C['card2'], 100, height=30).pack(side='right', padx=10, pady=6)
         lbl(flt,"Пошук:",11,color=C['text2']).pack(side='left',padx=(10,4),pady=8)
         self.e_srch=ent(flt,"Гість або номер кімнати",w=240)
         self.e_srch.pack(side='left',pady=8)
@@ -22736,7 +22736,7 @@ class CheckedinFrame(tk.Frame):
         # екрана. Таблицю пакуємо ПІСЛЯ, з fill='both', expand=True —
         # вона займає весь простір, що лишився, і стискається першою
         # (у неї вже є власний скролбар).
-        bot=ctk.CTkFrame(self,fg_color=C['card']); bot.pack(side='bottom',fill='x',padx=15,pady=(0,10))
+        bot=ctk.CTkFrame(tb,fg_color='transparent'); bot.pack(side='right',padx=6)
         _btns = [
             ("🚪 Виселити",    self._checkout,  C['yellow']),
             ("📅 Продовжити",  self._extend,    C['green']),
@@ -22748,7 +22748,7 @@ class CheckedinFrame(tk.Frame):
             _btns.append(("✏️ Редагувати заселення", self._edit_checkin, '#9b59b6'))
         _btns.append(("🔄 Продовження", self._ext_history, '#2e86ab'))
         for txt,cmd,color in _btns:
-            btn(bot,txt,cmd,color,120).pack(side='left',padx=4,pady=8)
+            btn(bot,txt,cmd,color,120).pack(side='left',padx=3,pady=10)
 
         ff.pack(fill='both',expand=True,padx=15,pady=5)
         self._load()
@@ -23531,9 +23531,8 @@ class CheckedOutFrame(tk.Frame):
         tb = ctk.CTkFrame(self, fg_color=C['card']); tb.pack(fill='x', padx=15, pady=(15,5))
         lbl(tb, "🚪  Виселені гості", 18, True).pack(side='left', padx=15, pady=12)
         refresh_btn(tb, self._load, side='left', padx=4, pady=10)
-        btn(tb, "🖨 Друк", lambda: _print_tree_table(self.tree, "Виселені гості", self.user), C['card2'], 110, height=30).pack(side='right', padx=10)
 
-        flt = ctk.CTkFrame(self, fg_color=C['card']); flt.pack(fill='x', padx=15, pady=3)
+        flt = ctk.CTkFrame(tb, fg_color='transparent'); flt.pack(side='left', padx=(10, 0))
         lbl(flt, "Пошук:", 11, color=C['text2']).pack(side='left', padx=(10,4), pady=8)
         self.e_srch = ent(flt, "Гість або номер кімнати", w=240)
         self.e_srch.pack(side='left', pady=8)
@@ -23547,6 +23546,7 @@ class CheckedOutFrame(tk.Frame):
                                font=('Segoe UI', 11), text_color=C['text'],
                                fg_color=C['accent']).pack(side='left', padx=6, pady=8)
         self.period_var.trace_add('write', lambda *_: self._load())
+        btn(flt, "🖨 Друк", lambda: _print_tree_table(self.tree, "Виселені гості", self.user), C['card2'], 100, height=30).pack(side='left', padx=(14, 0), pady=10)
 
         cols = ('id','room','guest','phone','cin','cout','n','total','adv','dep','paid','debt')
         widths = [40,68,165,108,88,100,38,75,65,65,75,72]
@@ -23556,8 +23556,8 @@ class CheckedOutFrame(tk.Frame):
             self.tree.heading(c, text=h)
         self.tree.bind('<Double-1>', lambda e: self._open())
 
-        bot = ctk.CTkFrame(self, fg_color=C['card']); bot.pack(side='bottom', fill='x', padx=15, pady=(0,10))
-        btn(bot, "📋 Деталі", self._open, C['card2'], 120).pack(side='left', padx=4, pady=8)
+        bot = ctk.CTkFrame(tb, fg_color='transparent'); bot.pack(side='right', padx=6)
+        btn(bot, "📋 Деталі", self._open, C['card2'], 120).pack(side='left', padx=4, pady=10)
 
         ff.pack(fill='both', expand=True, padx=15, pady=5)
         self._load()
@@ -23869,11 +23869,9 @@ class BookingsFrame(tk.Frame):
         btn(tb,"➕ Нове",self._new,width=120).pack(side='left',padx=4,pady=10)
         refresh_btn(tb, self._load, side='left', padx=4, pady=10)
         lbl(tb,"Тут тільки підтверджені бронювання",11,color=C['text2']).pack(side='left',padx=12)
-        if self.user.get('role') in ('admin', 'manager'):
-            btn(tb, "⚙️ Налаштувати таблицю", self._open_layout_dlg, C['card2'], 200, height=30).pack(side='right', padx=10)
-        btn(tb, "🖨 Друк", lambda: _print_tree_table(self.tree, "Заброньовано", self.user), C['card2'], 110, height=30).pack(side='right', padx=4)
 
         flt=ctk.CTkFrame(self,fg_color=C['card']); flt.pack(fill='x',padx=15,pady=3)
+        btn(flt, "🖨 Друк", lambda: _print_tree_table(self.tree, "Заброньовано", self.user), C['card2'], 100, height=30).pack(side='right', padx=10, pady=6)
         lbl(flt,"Пошук:",11,color=C['text2']).pack(side='left',padx=(10,4),pady=8)
         self.e_srch=ent(flt,"Гість або номер кімнати",w=280)
         self.e_srch.pack(side='left',pady=8); self.e_srch.bind('<Return>',lambda e:self._load())
@@ -23917,7 +23915,7 @@ class BookingsFrame(tk.Frame):
         # отримує пріоритет на місце внизу вікна, незалежно від розміру
         # екрана. Таблицю пакуємо ПІСЛЯ, з fill='both', expand=True —
         # вона займає весь простір, що лишився, і стискається першою.
-        bot=ctk.CTkFrame(self,fg_color=C['card']); bot.pack(side='bottom',fill='x',padx=15,pady=(0,10))
+        bot=ctk.CTkFrame(tb,fg_color='transparent'); bot.pack(side='right',padx=6)
         _btns2 = [
             ("✅ Заселити",  self._checkin_dlg,           C['green']),
             ("❌ Скасувати", lambda:self._st('cancelled'), C['red']),
@@ -23927,7 +23925,7 @@ class BookingsFrame(tk.Frame):
         if self.user.get('role') in ('admin', 'manager'):
             _btns2.append(("✏️ Редагувати", self._open, '#9b59b6'))
         for txt,cmd,color in _btns2:
-            btn(bot,txt,cmd,color,130).pack(side='left',padx=5,pady=8)
+            btn(bot,txt,cmd,color,108).pack(side='left',padx=3,pady=10)
 
         ff.pack(fill='both',expand=True,padx=15,pady=5)
         self._load()
@@ -25602,9 +25600,11 @@ class BookingDetailDlg(ctk.CTkToplevel):
 
         # ── Інфо ──────────────────────────────────────
         inf = card(scroll); inf.pack(fill='x', pady=5)
-        lbl(inf, f"🛏  Номер {b['room_number']} — {b.get('cat_name','—')}", 16, True, C['accent']).pack(anchor='w', padx=12, pady=(10,3))
-        lbl(inf, f"👤  {b.get('guest_name','')}   📞  {b.get('phone','')}", 13).pack(anchor='w', padx=12, pady=2)
-        lbl(inf, f"📅  {b['check_in']} → {b['check_out']}   |   {STATUS_UA.get(b['status'],b['status'])}", 12, color=C['text2']).pack(anchor='w', padx=12, pady=(2,10))
+        _inf_right = ctk.CTkFrame(inf, fg_color='transparent'); _inf_right.pack(side='right', padx=(4, 10), pady=8)
+        _inf_left = ctk.CTkFrame(inf, fg_color='transparent'); _inf_left.pack(side='left', fill='both', expand=True)
+        lbl(_inf_left, f"🛏  Номер {b['room_number']} — {b.get('cat_name','—')}", 16, True, C['accent']).pack(anchor='w', padx=12, pady=(10,3))
+        lbl(_inf_left, f"👤  {b.get('guest_name','')}   📞  {b.get('phone','')}", 13).pack(anchor='w', padx=12, pady=2)
+        lbl(_inf_left, f"📅  {b['check_in']} → {b['check_out']}   |   {STATUS_UA.get(b['status'],b['status'])}", 12, color=C['text2']).pack(anchor='w', padx=12, pady=(2,10))
 
         # ── Розрахунок (якщо не передано із завантажувача) ─────
         if not getattr(self, '_fin', None):
@@ -25623,8 +25623,7 @@ class BookingDetailDlg(ctk.CTkToplevel):
         dep_show = max(max(_dep_in - _dep_out, 0.0), dep_active)
 
         # ── Фінансовий підсумок ───────────────────────
-        bf = card(scroll); bf.pack(fill='x', pady=5)
-        bf.columnconfigure((0,1,2,3,4), weight=1)
+        bf = _inf_right
         for col, (lt, val, color) in enumerate([
             ("Всього (проживання)", f"{bal['total']:.0f}₴",  C['accent']),
             ("Оплачено",            f"{bal['paid']:.0f}₴",   C['green']),
@@ -25632,10 +25631,10 @@ class BookingDetailDlg(ctk.CTkToplevel):
             ("Залог (окремо)",      f"{dep_show:.0f}₴",      C['yellow'] if dep_show>0 else C['gray']),
             ("Штрафи",              f"{fine_total:.0f}₴",    C['red'] if fine_total>0 else C['gray']),
         ]):
-            ctk.CTkFrame(bf, fg_color=color, corner_radius=8, height=64, width=100).grid(row=0, column=col, padx=5, pady=6, sticky='ew')
-            bf.grid_rowconfigure(0, minsize=64)
-            lbl(bf, val, 14, True, color).grid(row=0, column=col, pady=(8,1))
-            lbl(bf, lt, 9, color=C['text2']).grid(row=1, column=col, pady=(0,6))
+            _tile = ctk.CTkFrame(bf, fg_color=C['card2'], corner_radius=8, border_width=1, border_color=color)
+            _tile.grid(row=0, column=col, padx=4, pady=2, sticky='nsew')
+            lbl(_tile, val, 15, True, color).pack(padx=12, pady=(6, 0))
+            lbl(_tile, lt, 9, color=C['text2']).pack(padx=12, pady=(0, 6))
 
         # ── Розрахунок: звідки береться борг ─────────
         try:
@@ -25782,84 +25781,86 @@ class BookingDetailDlg(ctk.CTkToplevel):
         except Exception as _e_tl2:
             log_error("BookingDetailDlg: блок історії", _e_tl2)
 
-        # ── Залог ─────────────────────────────────────
-        df = card(scroll); df.pack(fill='x', pady=5)
-        dh = ctk.CTkFrame(df, fg_color='transparent'); dh.pack(fill='x', padx=12, pady=(10,5))
-        dep_color = C['green'] if dep_active <= 0 else C['yellow']
-        lbl(dh, "🔐  Залог", 13, True).pack(side='left')
-        dep_status = "✅ Повернено" if dep_returned>0 and dep_active<=0 else (f"💛 Утримується: {dep_active:.0f}₴" if dep_active>0 else "—")
-        try:
-            _dpp = float((getattr(self, '_fin', None) or {}).get('dep_paid', 0) or 0)
-            if dep_status == "—" and _dpp > 0:
-                dep_status = f"💛 Прийнято при заселенні: {_dpp:.0f}₴"
-                dep_color = C['yellow']
-        except Exception: pass
-        lbl(dh, dep_status, 11, color=dep_color).pack(side='left', padx=12)
-        if deposits:
-            ff_d, dt = mktree(df, ('type','amount','note','time'), 3, [120,90,230,130])
-            for c, h in zip(('type','amount','note','time'), ['Тип','Сума','Нотатка','Час']): dt.heading(c, text=h)
-            for d in deposits:
-                note = d.get('note','')
-                tp = "💛 Залог" if note.startswith('deposit:') else "✅ Повернено"
-                dt.insert('','end', values=(tp, f"{float(d['total'] or 0):.0f}₴", note.split(':',1)[-1].strip(), str(d['created_at'])[:16]))
-            ff_d.pack(fill='x', padx=8, pady=(0,4))
-        bf_d = ctk.CTkFrame(df, fg_color='transparent'); bf_d.pack(fill='x', padx=8, pady=(0,10))
-        btn(bf_d, "💛 Взяти залог",    lambda: self._deposit_dlg('take'),   C['yellow'], 150).pack(side='left', padx=4)
-        if dep_active > 0:
-            btn(bf_d, "✅ Повернути залог", lambda: self._deposit_dlg('return'), C['green'], 160).pack(side='left', padx=4)
-            btn(bf_d, "❌ Утримати залог",  lambda: self._deposit_dlg('keep'),   C['red'],   160).pack(side='left', padx=4)
+        # Залог / Штрафи / Послуги прибрано з картки (все видно в таблиці «Історія перебування»)
+        if False:
+            # ── Залог ─────────────────────────────────────
+            df = card(scroll); df.pack(fill='x', pady=5)
+            dh = ctk.CTkFrame(df, fg_color='transparent'); dh.pack(fill='x', padx=12, pady=(10,5))
+            dep_color = C['green'] if dep_active <= 0 else C['yellow']
+            lbl(dh, "🔐  Залог", 13, True).pack(side='left')
+            dep_status = "✅ Повернено" if dep_returned>0 and dep_active<=0 else (f"💛 Утримується: {dep_active:.0f}₴" if dep_active>0 else "—")
+            try:
+                _dpp = float((getattr(self, '_fin', None) or {}).get('dep_paid', 0) or 0)
+                if dep_status == "—" and _dpp > 0:
+                    dep_status = f"💛 Прийнято при заселенні: {_dpp:.0f}₴"
+                    dep_color = C['yellow']
+            except Exception: pass
+            lbl(dh, dep_status, 11, color=dep_color).pack(side='left', padx=12)
+            if deposits:
+                ff_d, dt = mktree(df, ('type','amount','note','time'), 3, [120,90,230,130])
+                for c, h in zip(('type','amount','note','time'), ['Тип','Сума','Нотатка','Час']): dt.heading(c, text=h)
+                for d in deposits:
+                    note = d.get('note','')
+                    tp = "💛 Залог" if note.startswith('deposit:') else "✅ Повернено"
+                    dt.insert('','end', values=(tp, f"{float(d['total'] or 0):.0f}₴", note.split(':',1)[-1].strip(), str(d['created_at'])[:16]))
+                ff_d.pack(fill='x', padx=8, pady=(0,4))
+            bf_d = ctk.CTkFrame(df, fg_color='transparent'); bf_d.pack(fill='x', padx=8, pady=(0,10))
+            btn(bf_d, "💛 Взяти залог",    lambda: self._deposit_dlg('take'),   C['yellow'], 150).pack(side='left', padx=4)
+            if dep_active > 0:
+                btn(bf_d, "✅ Повернути залог", lambda: self._deposit_dlg('return'), C['green'], 160).pack(side='left', padx=4)
+                btn(bf_d, "❌ Утримати залог",  lambda: self._deposit_dlg('keep'),   C['red'],   160).pack(side='left', padx=4)
 
-        # ── Штрафи ────────────────────────────────────
-        ff_card = card(scroll); ff_card.pack(fill='x', pady=5)
-        lbl(ff_card, "⚠️  Штрафи", 13, True).pack(anchor='w', padx=12, pady=(10,5))
-        if fines:
-            ff_f, ft = mktree(ff_card, ('reason','amount','note','time'), 3, [200,80,200,130])
-            for c, h in zip(('reason','amount','note','time'), ['Причина','Сума','Деталі','Час']): ft.heading(c, text=h)
-            for f in fines:
-                note = f.get('note','')
-                parts = note.split(':',2)
-                reason = parts[1].strip() if len(parts)>1 else note
-                detail = parts[2].strip() if len(parts)>2 else ''
-                ft.insert('','end', iid=str(f['id']),
-                          values=(reason, f"{float(f['total'] or 0):.0f}₴", detail, str(f['created_at'])[:16]))
-            ff_f.pack(fill='x', padx=8, pady=(0,4))
-            self._fine_map = {str(f['id']): f for f in fines}
-        else:
-            lbl(ff_card, "Штрафів немає", 11, color=C['text2']).pack(anchor='w', padx=12, pady=(0,8))
-        _fbf = ctk.CTkFrame(ff_card, fg_color='transparent'); _fbf.pack(fill='x', padx=12, pady=(0,10))
-        btn(_fbf, "➕ Додати штраф", self._fine_dlg, C['red'], 160).pack(side='left')
-        if fines:
-            btn(_fbf, "↩ Скасувати штраф", lambda: self._cancel_fine(ft), C['card2'], 170).pack(side='left', padx=8)
+            # ── Штрафи ────────────────────────────────────
+            ff_card = card(scroll); ff_card.pack(fill='x', pady=5)
+            lbl(ff_card, "⚠️  Штрафи", 13, True).pack(anchor='w', padx=12, pady=(10,5))
+            if fines:
+                ff_f, ft = mktree(ff_card, ('reason','amount','note','time'), 3, [200,80,200,130])
+                for c, h in zip(('reason','amount','note','time'), ['Причина','Сума','Деталі','Час']): ft.heading(c, text=h)
+                for f in fines:
+                    note = f.get('note','')
+                    parts = note.split(':',2)
+                    reason = parts[1].strip() if len(parts)>1 else note
+                    detail = parts[2].strip() if len(parts)>2 else ''
+                    ft.insert('','end', iid=str(f['id']),
+                              values=(reason, f"{float(f['total'] or 0):.0f}₴", detail, str(f['created_at'])[:16]))
+                ff_f.pack(fill='x', padx=8, pady=(0,4))
+                self._fine_map = {str(f['id']): f for f in fines}
+            else:
+                lbl(ff_card, "Штрафів немає", 11, color=C['text2']).pack(anchor='w', padx=12, pady=(0,8))
+            _fbf = ctk.CTkFrame(ff_card, fg_color='transparent'); _fbf.pack(fill='x', padx=12, pady=(0,10))
+            btn(_fbf, "➕ Додати штраф", self._fine_dlg, C['red'], 160).pack(side='left')
+            if fines:
+                btn(_fbf, "↩ Скасувати штраф", lambda: self._cancel_fine(ft), C['card2'], 170).pack(side='left', padx=8)
 
-        # ── Послуги ───────────────────────────────────
-        sv = card(scroll); sv.pack(fill='x', pady=5)
-        lbl(sv, "🍽  Послуги", 13, True).pack(anchor='w', padx=12, pady=(10,5))
-        ff, st = mktree(sv, ('name','qty','price','total','time'), 5, [200,60,80,80,140])
-        for c, h in zip(('name','qty','price','total','time'), ['Послуга','Кіл.','Ціна','Сума','Час']): st.heading(c, text=h)
-        for s in svc:
-            # Залоги та штрафи зберігаються в service_orders під «першою» послугою
-            # з довідника (тому раніше з'являлись як «Вареники…», у т.ч. зі знаком «−»
-            # при поверненні залогу). Вони мають свої секції — тут їх не показуємо.
-            _sn = str(s.get('note') or '').lower()
-            if _sn.startswith('deposit') or _sn.startswith('fine'):
-                continue
-            st.insert('','end', iid=s['id'], values=(_fix_mojibake(s['svc_name']), s['quantity'], f"{float(s['price'] or 0):.0f}₴", f"{float(s['total'] or 0):.0f}₴", str(s['created_at'])[:16]))
-        ff.pack(fill='x', padx=8, pady=(0,5))
-        af = ctk.CTkFrame(sv, fg_color='transparent'); af.pack(fill='x', padx=8, pady=(0,10))
-        self.svc_map = {_fix_mojibake(s['name']): s for s in (services or [])
-                        if isinstance(s, dict) and s.get('name')}
-        self.svc_var = ctk.StringVar()
-        ServicePicker(af, [x for x in (services or []) if isinstance(x, dict) and (x.get('category') or '') != 'штрафи'],
-                      variable=self.svc_var, width=260).pack(side='left', padx=(0,5))
-        self.e_qty = ent(af, "Кіл.", w=65); self.e_qty.insert(0,'1'); self.e_qty.pack(side='left', padx=5)
-        btn(af, "➕ Додати", lambda: self._add_svc(st), C['green'], 100).pack(side='left')
-        # Скасування вибраних послуг (Ctrl/Shift — кілька рядків, Ctrl+A — усі)
-        btn(af, "↩ Скасувати вибрані", lambda: self._cancel_svcs(st), C['red'], 170).pack(side='left', padx=(8, 0))
-        try:
-            st.configure(selectmode='extended')
-            st.bind('<Control-a>', lambda e, _t=st: (_t.selection_set(_t.get_children()), 'break')[1])
-            st.bind('<Control-A>', lambda e, _t=st: (_t.selection_set(_t.get_children()), 'break')[1])
-        except Exception: pass
+            # ── Послуги ───────────────────────────────────
+            sv = card(scroll); sv.pack(fill='x', pady=5)
+            lbl(sv, "🍽  Послуги", 13, True).pack(anchor='w', padx=12, pady=(10,5))
+            ff, st = mktree(sv, ('name','qty','price','total','time'), 5, [200,60,80,80,140])
+            for c, h in zip(('name','qty','price','total','time'), ['Послуга','Кіл.','Ціна','Сума','Час']): st.heading(c, text=h)
+            for s in svc:
+                # Залоги та штрафи зберігаються в service_orders під «першою» послугою
+                # з довідника (тому раніше з'являлись як «Вареники…», у т.ч. зі знаком «−»
+                # при поверненні залогу). Вони мають свої секції — тут їх не показуємо.
+                _sn = str(s.get('note') or '').lower()
+                if _sn.startswith('deposit') or _sn.startswith('fine'):
+                    continue
+                st.insert('','end', iid=s['id'], values=(_fix_mojibake(s['svc_name']), s['quantity'], f"{float(s['price'] or 0):.0f}₴", f"{float(s['total'] or 0):.0f}₴", str(s['created_at'])[:16]))
+            ff.pack(fill='x', padx=8, pady=(0,5))
+            af = ctk.CTkFrame(sv, fg_color='transparent'); af.pack(fill='x', padx=8, pady=(0,10))
+            self.svc_map = {_fix_mojibake(s['name']): s for s in (services or [])
+                            if isinstance(s, dict) and s.get('name')}
+            self.svc_var = ctk.StringVar()
+            ServicePicker(af, [x for x in (services or []) if isinstance(x, dict) and (x.get('category') or '') != 'штрафи'],
+                          variable=self.svc_var, width=260).pack(side='left', padx=(0,5))
+            self.e_qty = ent(af, "Кіл.", w=65); self.e_qty.insert(0,'1'); self.e_qty.pack(side='left', padx=5)
+            btn(af, "➕ Додати", lambda: self._add_svc(st), C['green'], 100).pack(side='left')
+            # Скасування вибраних послуг (Ctrl/Shift — кілька рядків, Ctrl+A — усі)
+            btn(af, "↩ Скасувати вибрані", lambda: self._cancel_svcs(st), C['red'], 170).pack(side='left', padx=(8, 0))
+            try:
+                st.configure(selectmode='extended')
+                st.bind('<Control-a>', lambda e, _t=st: (_t.selection_set(_t.get_children()), 'break')[1])
+                st.bind('<Control-A>', lambda e, _t=st: (_t.selection_set(_t.get_children()), 'break')[1])
+            except Exception: pass
 
         # ── Платежі ───────────────────────────────────
         pf = card(scroll); pf.pack(fill='x', pady=5)
@@ -28381,7 +28382,8 @@ class CashierFrame(tk.Frame):
                                   ("💸  Переміщення коштів", 'transfer', '#e67e22'),
                                   ("↩  Повернення коштів", 'refund', C['red']),
                                   ("🔓  Повернення залогів", 'depret', '#c0392b')):
-            btn(_tabs, _txt, lambda k=_kind: self._open_cash_table(k), _clr, 220, height=38).pack(side='left', padx=(0, 8))
+            btn(_tabs, _txt, lambda k=_kind: self._open_cash_table(k), _clr, 210, height=38).pack(side='left', padx=(0, 8))
+        btn(_tabs, "🧾  Рахунки", self._open_invoices_win, '#2e86ab', 170, height=38).pack(side='left', padx=(0, 8))
 
         # ── Блок "Готівка в касі" зверху ──
         _cash_color = C['green'] if _real_cash >= 0 else C['red']
@@ -28537,6 +28539,11 @@ class CashierFrame(tk.Frame):
         self._all_tree = at
 
     # ══════════════ ВЕЛИКІ ТАБЛИЦІ КАСИ (вкладки) ══════════════
+    def _open_invoices_win(self):
+        """Рахунки (Форма №4-Г та історія) — відкриваються з каси."""
+        win = dlg_win(self, "🧾 Рахунки", "1150x720")
+        InvoicesFrame(win, self.user).pack(fill='both', expand=True)
+
     def _open_cash_table(self, kind):
         """Відкриває на всю сторінку каси гарно оформлену таблицю: транзакції зміни,
         переміщення коштів або повернення коштів."""
@@ -46642,6 +46649,137 @@ class FinesFrame(tk.Frame):
             log_error("FinesFrame._delete", e)
             messagebox.showerror("Помилка", str(e)); return
         self._load()
+
+
+class ServicesFrame(tk.Frame):
+    """Вкладка «Послуги»: продаж послуг гостям (додати послугу + історія продажів за період)."""
+    def __init__(self, parent, user):
+        super().__init__(parent, bg=C['bg'])
+        self.user = user
+        import datetime as _d
+        self._df = _d.date.today()
+        self._dt = _d.date.today()
+        self._rows = []
+        self._build()
+        self.after(60, self._load)
+
+    def _build(self):
+        bar = card(self); bar.pack(fill='x', pady=(0, 8), padx=12)
+        top = tk.Frame(bar, bg=C['card']); top.pack(fill='x', padx=14, pady=(12, 6))
+        tl = tk.Frame(top, bg=C['card']); tl.pack(side='left')
+        lbl(tl, "🛎  Послуги", 20, True).pack(anchor='w')
+        lbl(tl, "Продаж послуг гостям (ресторан, бар, прання, трансфер тощо) та історія за період.",
+            10, color=C['text2']).pack(anchor='w')
+        refresh_btn(top, self._load, side='right', padx=(6, 0), pady=0)
+        btn_fit(top, "🖨 Друк", lambda: _print_tree_table(self.tree, "Послуги", self.user), C['card2'],
+                pad=22, size=10, height=34).pack(side='right', padx=(6, 0))
+        self._search = ent(top, "🔍 Пошук (номер, гість, послуга)…", w=260)
+        self._search.pack(side='right', padx=(0, 6))
+        self._search.bind('<KeyRelease>', lambda e: self._fill())
+        r1 = tk.Frame(bar, bg=C['card']); r1.pack(fill='x', padx=14, pady=(2, 12))
+        btn_fit(r1, "➕ Додати послугу", self._add, C['green'], pad=26, size=10, height=34).pack(side='left', padx=(0, 14))
+        lbl(r1, "Період:", 11).pack(side='left', padx=(0, 6))
+        self._b_from = btn_fit(r1, "", lambda: self._pick('from'), C['card2'], pad=22, size=10, height=34)
+        self._b_from.pack(side='left', padx=(0, 4))
+        lbl(r1, "—", 11).pack(side='left', padx=4)
+        self._b_to = btn_fit(r1, "", lambda: self._pick('to'), C['card2'], pad=22, size=10, height=34)
+        self._b_to.pack(side='left', padx=(4, 10))
+        btn_fit(r1, "📊 Сформувати", self._load, C['accent'], pad=26, size=10, height=34).pack(side='left', padx=3)
+        btn_fit(r1, "Сьогодні", self._today, C['card2'], pad=22, size=10, height=34).pack(side='left', padx=3)
+        self._info = lbl(bar, "", 10, color=C['text2']); self._info.pack(anchor='w', padx=14, pady=(0, 10))
+        self._upd_btns()
+        f, t = mktree(self, ('dt', 'room', 'guest', 'svc', 'amount', 'method', 'who'), 20,
+                      [140, 100, 220, 300, 100, 110, 170])
+        for c_, h_ in (('dt', 'Дата/час'), ('room', 'Номер'), ('guest', 'Гість'), ('svc', 'Послуга'),
+                       ('amount', 'Сума'), ('method', 'Метод оплати'), ('who', 'Касир (зміна)')):
+            t.heading(c_, text=h_)
+        f.pack(fill='both', expand=True, padx=12, pady=(0, 12))
+        self.tree = t
+        t.tag_configure('total', background='#26304f', foreground='#ffd54f')
+
+    def _upd_btns(self):
+        try:
+            self._b_from.configure(text=f"📅 {self._df.strftime('%d.%m.%Y')}")
+            self._b_to.configure(text=f"📅 {self._dt.strftime('%d.%m.%Y')}")
+        except Exception: pass
+
+    def _today(self):
+        import datetime as _d
+        self._df = self._dt = _d.date.today()
+        self._upd_btns(); self._load()
+
+    def _pick(self, which):
+        def _on(d):
+            if which == 'from': self._df = d
+            else: self._dt = d
+            self._upd_btns(); self._load()
+        _pick_date_popup(self, self._df if which == 'from' else self._dt, _on)
+
+    def _load_data_async(self):
+        self._load()
+
+    def _add(self):
+        """Той самий діалог продажу послуги, що й у вкладці «Номери» (вибір номера, послуги, оплата, чек)."""
+        try:
+            RoomsFrame._add_service_dlg(self)
+        except Exception as e:
+            log_error("ServicesFrame._add", e)
+            messagebox.showerror("Помилка", str(e)); return
+        # діалог не блокуючий — підтягнемо продаж у таблицю трохи пізніше
+        for ms in (6000, 20000, 60000):
+            try: self.after(ms, self._load)
+            except Exception: pass
+
+    def _load(self):
+        rows = []
+        try:
+            from app.utils.db import get_conn as _gcs
+            with _gcs() as _c:
+                with _c.cursor() as _cur:
+                    _cur.execute("""
+                        SELECT p.id, p.created_at AT TIME ZONE 'UTC' AT TIME ZONE 'Europe/Kyiv',
+                               COALESCE(r.number, '—'), COALESCE(g.name, '—'),
+                               regexp_replace(COALESCE(p.note,''), '^Послуга:\\s*', ''),
+                               COALESCE(p.amount, 0), COALESCE(p.method, ''),
+                               COALESCE(NULLIF(s.full_name,''), s.username, '—')
+                        FROM payments p
+                        LEFT JOIN bookings b ON b.id = p.booking_id
+                        LEFT JOIN rooms r ON r.id = b.room_id
+                        LEFT JOIN guests g ON g.id = b.guest_id
+                        LEFT JOIN shifts s ON s.id = p.shift_id
+                        WHERE p.note ILIKE 'Послуга:%%'
+                          AND (p.created_at AT TIME ZONE 'UTC' AT TIME ZONE 'Europe/Kyiv')::date BETWEEN %s AND %s
+                        ORDER BY p.created_at DESC, p.id DESC""", (self._df, self._dt))
+                    rows = list(_cur.fetchall())
+        except Exception as e:
+            log_error("ServicesFrame._load", e)
+            messagebox.showerror("Помилка", f"Не вдалось завантажити послуги:\n{e}")
+        self._rows = rows
+        self._fill()
+
+    def _fill(self):
+        t = self.tree
+        t.delete(*t.get_children())
+        q = (self._search.get() or '').strip().lower()
+        if q.startswith('🔍'): q = ''
+        total = 0.0; n = 0
+        by_m = {}
+        _mu = {'cash': 'готівка', 'card': 'картка', 'transfer': 'переказ'}
+        for (pid, dt_, room, guest, svc, amt, meth, who) in self._rows:
+            if q and q not in f"{room} {guest} {svc}".lower(): continue
+            try: ds = dt_.strftime('%d.%m.%Y %H:%M')
+            except Exception: ds = str(dt_)
+            a = float(amt or 0); total += a; n += 1
+            by_m[meth] = by_m.get(meth, 0.0) + a
+            t.insert('', 'end', iid=f"p{pid}",
+                     values=(ds, _rn(room) if room != '—' else '—', guest, svc, f"{a:.0f}₴", _mu.get(meth, meth), who))
+        if n:
+            t.insert('', 'end', iid='_total', tags=('total',),
+                     values=('ВСЬОГО', '', f"Продажів: {n}", '', f"{total:.0f}₴", '', ''))
+        try:
+            parts = '  ·  '.join(f"{_mu.get(k, k) or '—'}: {v:.0f}₴" for k, v in by_m.items())
+            self._info.configure(text=f"Продажів: {n}  ·  Сума: {total:.0f}₴" + (f"  ·  {parts}" if parts else ''))
+        except Exception: pass
 
 
 class ExtensionsFrame(tk.Frame):
