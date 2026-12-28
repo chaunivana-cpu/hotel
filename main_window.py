@@ -117,7 +117,7 @@ import time as _time_mod
 import queue as _queue_mod
 import traceback as _tb_mod
 
-APP_VERSION = "2.3.0"  # Версія — змінюйте при кожному оновленні
+APP_VERSION = "2.3.2"  # Версія — змінюйте при кожному оновленні
 SYNC_INTERVAL = 60    # секунд між автосинхронізаціями
 
 # За рішенням: при збої зв'язку з сервером програма повинна показувати
@@ -18780,7 +18780,7 @@ class RoomsFrame(tk.Frame):
         svcs = _svcs_by_cat(['restaurant','bar','minibar','laundry','transfer','бані','бесідки','other'])
         if not svcs: messagebox.showwarning("","Немає послуг у Меню"); return
 
-        win = dlg_win(self,"🛎 Послуга до номера","560x720")
+        win = dlg_win(self,"🛎 Послуга до номера","880x560")
         # Кнопки завжди внизу, контент прокручується
         bf_outer = tk.Frame(win, bg=C['bg']); bf_outer.pack(side='bottom', fill='x', padx=10, pady=8)
         sc_outer = ctk.CTkScrollableFrame(win, fg_color=C['bg']); sc_outer.pack(fill='both', expand=True)
@@ -18790,17 +18790,21 @@ class RoomsFrame(tk.Frame):
         lbl(main_f,"Клієнт оплачує одразу",10,color=C['text2']).pack(anchor='w',padx=10,pady=(0,6))
 
         # ── Вибір номера (прокрутний) ──
-        r1=card(main_f); r1.pack(fill='x',pady=4)
-        lbl(r1,"🏠 Номер кімнати:",12,True).pack(anchor='w',padx=12,pady=(8,3))
+        _pick_row=tk.Frame(main_f,bg=C['bg']); _pick_row.pack(fill='x',pady=4)
+        _pick_row.grid_columnconfigure(0,weight=1,uniform='pk'); _pick_row.grid_columnconfigure(1,weight=1,uniform='pk')
+        r1=card(_pick_row); r1.grid(row=0,column=0,sticky='nsew',padx=(0,4))
+        lbl(r1,"🏠 1. Номер кімнати:",12,True).pack(anchor='w',padx=12,pady=(8,3))
         room_names=[f"{_rn(r['number'])} — {r.get('cat_name','')}" for r in rooms]
-        room_picker, get_room_idx = _make_scroll_picker(r1, room_names, height=5)
+        room_picker, get_room_idx = _make_search_combo(r1, room_names)
         room_picker.pack(fill='x', padx=12, pady=(0,10))
 
         # ── Вибір послуги (прокрутний) ──
-        r2=card(main_f); r2.pack(fill='x',pady=4)
-        lbl(r2,"📋 Послуга:",12,True).pack(anchor='w',padx=12,pady=(8,3))
+        r2=card(_pick_row); r2.grid(row=0,column=1,sticky='nsew',padx=(4,0))
+        lbl(r2,"📋 2. Послуга:",12,True).pack(anchor='w',padx=12,pady=(8,3))
         svc_names=[f"{s['name']}  {float(s.get('price',0)):.0f}₴/{s.get('unit','шт')}" for s in svcs]
-        svc_picker, get_svc_idx = _make_scroll_picker(r2, svc_names, height=7)
+        _upd_ref = {'f': None}
+        svc_picker, get_svc_idx = _make_search_combo(
+            r2, svc_names, on_change=lambda: _upd_ref['f'] and _upd_ref['f']())
         svc_picker.pack(fill='x', padx=12, pady=(0,8))
 
         # ── Кількість + підсумок ──
@@ -18828,7 +18832,7 @@ class RoomsFrame(tk.Frame):
             p=float(s.get('price',0))
             lbl_pr.configure(text=f"{p:.0f}₴/{s.get('unit','шт')}")
             lbl_tot.configure(text=f"{p*q:.0f}₴  ({q} × {p:.0f}₴)")
-        e_qty.bind('<KeyRelease>',_upd); _upd()
+        e_qty.bind('<KeyRelease>',_upd); _upd_ref['f']=_upd; _upd()
 
         meth_var=ctk.StringVar(value='cash')
         mf=tk.Frame(r3,bg=C['card']); mf.pack(anchor='w',padx=12,pady=(4,4))
@@ -20633,6 +20637,123 @@ def _open_add_service_dlg(parent, room, bid, cat_keys, on_save=None):
     btn(bf3, "🛎 Оплатити послугу", _save_svc, C['green'], 190, height=42).pack(side='left', padx=(0,6))
     btn(bf3, "✖ Скасувати", win.destroy, C['card2'], 110, height=42).pack(side='left')
 
+
+def _make_search_combo(parent, items, on_change=None, placeholder="🔍 Почніть вводити для пошуку…", bg=None):
+    """Випадаючий список з пошуком. Повертає (frame, get_idx); get_idx() → індекс в items."""
+    bg = bg or C['card']
+    wrap = tk.Frame(parent, bg=bg)
+    _all = list(items)
+    state = {'idx': 0, 'pop': None, 'lb': None, 'filt': [], 'busy': False}
+    var = tk.StringVar()
+    row = tk.Frame(wrap, bg=bg); row.pack(fill='x')
+    e = ctk.CTkEntry(row, textvariable=var, placeholder_text=placeholder,
+                     fg_color=C['card2'], border_color=C['accent'], font=('Segoe UI', 11))
+    e.pack(side='left', fill='x', expand=True)
+    def _close(*_):
+        p = state['pop']
+        if p is not None:
+            try: p.destroy()
+            except Exception: pass
+        state['pop'] = None; state['lb'] = None
+    def _choose(pos):
+        if pos is None or pos >= len(state['filt']): return
+        i = state['filt'][pos]
+        state['idx'] = i
+        state['busy'] = True
+        var.set(_all[i]); state['busy'] = False
+        _close()
+        if on_change:
+            try: on_change()
+            except Exception: pass
+    def _fill(q):
+        q = (q or '').lower().strip()
+        state['filt'] = [i for i, t in enumerate(_all) if (not q or q in t.lower())]
+        lb = state['lb']
+        if lb is None: return
+        lb.delete(0, 'end')
+        for i in state['filt']: lb.insert('end', _all[i])
+        if state['filt']: lb.selection_set(0)
+        lb.configure(height=max(1, min(8, len(state['filt']))))
+    def _open(filter_text=''):
+        if state['pop'] is None:
+            top = e.winfo_toplevel()
+            p = tk.Toplevel(top); p.overrideredirect(True)
+            try: p.attributes('-topmost', True)
+            except Exception: pass
+            x = e.winfo_rootx(); y = e.winfo_rooty() + e.winfo_height() + 2
+            w = row.winfo_width()
+            p.geometry(f"{w}x10+{x}+{y}")
+            fr = tk.Frame(p, bg=C['accent'], padx=1, pady=1); fr.pack(fill='both', expand=True)
+            vsb = tk.Scrollbar(fr, orient='vertical'); vsb.pack(side='right', fill='y')
+            lb = tk.Listbox(fr, yscrollcommand=vsb.set, selectmode='single', bg=C['card2'],
+                            fg=C['text'], selectbackground=C['accent'], selectforeground='white',
+                            activestyle='none', font=('Segoe UI', 11), relief='flat',
+                            borderwidth=0, highlightthickness=0, exportselection=False)
+            lb.pack(side='left', fill='both', expand=True)
+            vsb.config(command=lb.yview)
+            lb.bind('<ButtonRelease-1>', lambda ev: _choose(lb.nearest(ev.y)))
+            lb.bind('<MouseWheel>', lambda ev: lb.yview_scroll(int(-1*(ev.delta/120)), 'units'))
+            state['pop'] = p; state['lb'] = lb
+            top.bind('<Button-1>', _outside, add='+')
+            top.bind('<Configure>', lambda ev: None, add='+')
+        _fill(filter_text)
+        p = state['pop']
+        try:
+            p.update_idletasks()
+            p.geometry(f"{row.winfo_width()}x{p.winfo_reqheight()}+{e.winfo_rootx()}+{e.winfo_rooty()+e.winfo_height()+2}")
+        except Exception: pass
+    def _outside(ev):
+        if state['pop'] is None: return
+        w = ev.widget
+        try:
+            if str(w).startswith(str(e)) or w is btn_dd or str(w).startswith(str(btn_dd)): return
+        except Exception: pass
+        _close()
+    def _toggle():
+        if state['pop'] is not None: _close()
+        else: _open(''); e.focus_set()
+    btn_dd = ctk.CTkButton(row, text="▼", width=32, fg_color=C['card2'], hover_color=C['accent'],
+                           text_color=C['text'], command=_toggle)
+    btn_dd.pack(side='left', padx=(3, 0))
+    def _on_key(ev):
+        if ev.keysym in ('Up', 'Down', 'Return', 'Escape', 'Tab'):
+            return
+        if state['busy']: return
+        _open(var.get())
+    def _nav(delta):
+        if state['pop'] is None: _open(var.get())
+        lb = state['lb']
+        if lb is None or not state['filt']: return 'break'
+        sel = lb.curselection(); cur = sel[0] if sel else 0
+        cur = max(0, min(len(state['filt'])-1, cur+delta))
+        lb.selection_clear(0, 'end'); lb.selection_set(cur); lb.see(cur)
+        return 'break'
+    def _enter(ev):
+        lb = state['lb']
+        if lb is not None:
+            sel = lb.curselection()
+            _choose(sel[0] if sel else 0)
+        return 'break'
+    e.bind('<KeyRelease>', _on_key)
+    e.bind('<Down>', lambda ev: _nav(1)); e.bind('<Up>', lambda ev: _nav(-1))
+    e.bind('<Return>', _enter); e.bind('<Escape>', lambda ev: (_close(), 'break')[1])
+    e.bind('<Button-1>', lambda ev: _open('') if state['pop'] is None and not var.get() else None, add='+')
+    wrap.bind('<Destroy>', lambda ev: _close(), add='+')
+    # значення за замовчуванням — перший елемент
+    if _all:
+        state['busy'] = True; var.set(_all[0]); state['busy'] = False
+    def get_idx():
+        t = var.get().strip()
+        if t and 0 <= state['idx'] < len(_all) and _all[state['idx']] == t:
+            return state['idx']
+        # введено текст без вибору: точний збіг або єдиний частковий
+        low = t.lower()
+        for i, x in enumerate(_all):
+            if x.lower() == low: return i
+        m = [i for i, x in enumerate(_all) if low and low in x.lower()]
+        if len(m) == 1: return m[0]
+        return state['idx']
+    return wrap, get_idx
 
 def _make_scroll_picker(parent, items, height=140, bg=None):
     """
