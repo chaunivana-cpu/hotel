@@ -117,7 +117,7 @@ import time as _time_mod
 import queue as _queue_mod
 import traceback as _tb_mod
 
-APP_VERSION = "2.3.2"  # Версія — змінюйте при кожному оновленні
+APP_VERSION = "2.3.11"  # Версія — змінюйте при кожному оновленні
 SYNC_INTERVAL = 60    # секунд між автосинхронізаціями
 
 # За рішенням: при збої зв'язку з сервером програма повинна показувати
@@ -13861,8 +13861,9 @@ class HotelApp(ctk.CTk):
         self._sb_date = ctk.CTkLabel(self._clock_wrap, text="", font=('Segoe UI', 12),
                                      text_color=C['text2'])
         self._sb_date.pack(side='left', padx=(8, 0), pady=(8, 0))
-        tk.Label(self._hnav_info, text=f"👤 {self.user['full_name']}", font=('Segoe UI', 9),
-                 bg=C['card'], fg=C['text2']).pack(anchor='e')
+        self._sb_user = ctk.CTkLabel(self._clock_wrap, text=f"👤 {self.user['full_name']}",
+                                     font=('Segoe UI', 18, 'bold'), text_color=C['green'])
+        self._sb_user.pack(side='left', padx=(22, 0), pady=(2, 0))
         # Банер тестового режиму — над рядком меню
         self._test_banner = ctk.CTkFrame(right_wrap, fg_color='#7c3a00', corner_radius=0)
         self._test_banner_lbl = ctk.CTkLabel(self._test_banner, text="🧪 ТЕСТОВИЙ РЕЖИМ",
@@ -15313,6 +15314,118 @@ class SearchableDropdown(tk.Frame):
 # ══════════════════════════════════════════════════════
 # DASHBOARD
 # ══════════════════════════════════════════════════════
+# ══ Призначення категорій меню: де показуються позиції (Ресторан/Послуги/Штрафи/Бані/Бесідки) ══
+_MENU_DESTS = [('restaurant', 'Ресторан'), ('services', 'Послуги'), ('fines', 'Штрафи'),
+               ('bani', 'Бані'), ('besidky', 'Бесідки')]
+_MENU_BASE_CATS = ['restaurant', 'bar', 'minibar', 'laundry', 'transfer', 'штрафи', 'бані', 'бесідки', 'other']
+_CAT_DEST_CACHE = {'ts': 0.0, 'map': {}, 'cats': []}
+
+def _cat_dest_default(cat):
+    cat = cat or 'other'
+    out = set()
+    if cat not in ('штрафи', 'бані', 'бесідки'): out.add('restaurant')
+    if cat in ('restaurant', 'bar', 'minibar', 'laundry', 'transfer', 'бані', 'бесідки', 'other'): out.add('services')
+    if cat == 'штрафи': out.add('fines')
+    if cat == 'бані': out.add('bani')
+    if cat == 'бесідки': out.add('besidky')
+    return out
+
+def _cat_dest_load(force=False):
+    import time as _t
+    if not force and _t.time() - _CAT_DEST_CACHE['ts'] < 15:
+        return _CAT_DEST_CACHE
+    m = {}; cats = list(_MENU_BASE_CATS)
+    try:
+        from app.utils.db import get_conn as _gcd
+        with _gcd() as _c:
+            with _c.cursor() as _cur:
+                _cur.execute("CREATE TABLE IF NOT EXISTS menu_cat_dest(category TEXT PRIMARY KEY, dests TEXT)")
+                _c.commit()
+                _cur.execute("SELECT category, dests FROM menu_cat_dest")
+                for r in _cur.fetchall():
+                    m[r[0]] = set(x for x in (r[1] or '').split(',') if x)
+                _cur.execute("SELECT DISTINCT category FROM services WHERE category IS NOT NULL")
+                for r in _cur.fetchall():
+                    if r[0] and r[0] not in cats: cats.append(r[0])
+    except Exception as _e:
+        try: log_error("_cat_dest_load", _e)
+        except Exception: pass
+    for k in m:
+        if k not in cats: cats.append(k)
+    _CAT_DEST_CACHE.update(ts=_t.time(), map=m, cats=cats)
+    return _CAT_DEST_CACHE
+
+def _cat_dest_sig():
+    d = _cat_dest_load()
+    return repr(sorted((k, sorted(v)) for k, v in d['map'].items())) + repr(sorted(d['cats']))
+
+def _cat_dests(cat):
+    m = _cat_dest_load()['map']
+    return set(m[cat]) if cat in m else _cat_dest_default(cat)
+
+def _cat_dests_text(cat):
+    d = _cat_dests(cat)
+    return ', '.join(lbl_ for k, lbl_ in _MENU_DESTS if k in d) or '—'
+
+def _cats_for(dest):
+    """Категорії, позиції яких показуються в розділі dest."""
+    return [c for c in _cat_dest_load()['cats'] if dest in _cat_dests(c)]
+
+def _cat_dest_save(cat, dests):
+    from app.utils.db import get_conn as _gcd
+    txt = ','.join(k for k, _ in _MENU_DESTS if k in dests)
+    with _gcd() as _c:
+        with _c.cursor() as _cur:
+            _cur.execute("CREATE TABLE IF NOT EXISTS menu_cat_dest(category TEXT PRIMARY KEY, dests TEXT)")
+            _cur.execute("INSERT INTO menu_cat_dest(category, dests) VALUES(%s,%s) "
+                         "ON CONFLICT (category) DO UPDATE SET dests=EXCLUDED.dests", (cat, txt))
+        _c.commit()
+    _cat_dest_load(force=True)
+
+def _cat_dest_popup(widget, x_root, y_root, cat, on_change=None):
+    """Випадаючий список із галочками: де показувати позиції категорії."""
+    cur = _cat_dests(cat)
+    pop = tk.Toplevel(widget.winfo_toplevel()); pop.overrideredirect(True)
+    try: pop.attributes('-topmost', True)
+    except Exception: pass
+    fr = tk.Frame(pop, bg=C['accent'], padx=1, pady=1); fr.pack()
+    inner = tk.Frame(fr, bg=C['card2']); inner.pack()
+    tk.Label(inner, text="Де показувати позиції:", bg=C['card2'], fg=C['text2'],
+             font=('Segoe UI', 9)).pack(anchor='w', padx=10, pady=(6, 2))
+    vars_ = {}
+    def _toggle(k):
+        sel = set(kk for kk, v in vars_.items() if v.get())
+        try: _cat_dest_save(cat, sel)
+        except Exception as ex:
+            messagebox.showerror("Помилка збереження", str(ex)); return
+        if on_change:
+            try: on_change()
+            except Exception: pass
+    for k, label in _MENU_DESTS:
+        v = tk.BooleanVar(value=(k in cur)); vars_[k] = v
+        tk.Checkbutton(inner, text=label, variable=v, command=lambda k=k: _toggle(k),
+                       bg=C['card2'], fg=C['text'], selectcolor=C['card'], activebackground=C['accent'],
+                       activeforeground='white', font=('Segoe UI', 11), anchor='w', bd=0,
+                       highlightthickness=0).pack(fill='x', padx=6, pady=1)
+    def _close(*_):
+        try: pop.grab_release()
+        except Exception: pass
+        try: pop.destroy()
+        except Exception: pass
+    tk.Button(inner, text="✔ Готово", command=_close, bg=C['accent'], fg='white', relief='flat',
+              font=('Segoe UI', 10, 'bold')).pack(fill='x', padx=8, pady=(4, 8))
+    pop.update_idletasks()
+    pop.geometry(f"+{x_root}+{y_root}")
+    def _click(e):
+        try:
+            if not (0 <= e.x_root - pop.winfo_rootx() <= pop.winfo_width() and
+                    0 <= e.y_root - pop.winfo_rooty() <= pop.winfo_height()):
+                _close()
+        except Exception: _close()
+    pop.bind('<Button-1>', _click); pop.bind('<Escape>', _close)
+    try: pop.grab_set(); pop.focus_set()
+    except Exception: pass
+
 def _svcs_by_cat(cat_keys):
     """Послуги з services де category IN cat_keys."""
     if not cat_keys: return []
@@ -18777,7 +18890,7 @@ class RoomsFrame(tk.Frame):
         rooms=[r for r in rooms if not any(k in (r.get('cat_name','') or '').lower() for k in _EXCL)]
         if not rooms: messagebox.showwarning("","Немає номерів"); return
 
-        svcs = _svcs_by_cat(['restaurant','bar','minibar','laundry','transfer','бані','бесідки','other'])
+        svcs = _svcs_by_cat(_cats_for('services') or ['restaurant','bar','minibar','laundry','transfer','бані','бесідки','other'])
         if not svcs: messagebox.showwarning("","Немає послуг у Меню"); return
 
         win = dlg_win(self,"🛎 Послуга до номера","880x560")
@@ -18885,7 +18998,7 @@ class RoomsFrame(tk.Frame):
             from app.modules.logic import get_rooms; rooms=get_rooms() or []
         _EXCL=['бесідк','беседк','альтанк','gazebo','баня','бані','sauna','лазня']
         rooms=[r for r in rooms if not any(k in (r.get('cat_name','') or '').lower() for k in _EXCL)]
-        fine_svcs=_svcs_by_cat(['штрафи'])
+        fine_svcs=_svcs_by_cat(_cats_for('fines') or ['штрафи'])
         win=dlg_win(self,"⚠️ Штраф","460x530")
         sc=ctk.CTkScrollableFrame(win,fg_color=C['bg']); sc.pack(fill='both',expand=True,padx=10,pady=10)
         hdr=card(sc); hdr.pack(fill='x',pady=5)
@@ -20370,7 +20483,7 @@ def _build_services_block(parent, cat_keys, title="🛎 Додаткові по�
 
 def _open_fine_dlg(parent, room, on_save=None):
     """Діалог штрафу для будь-якого обʼєкта (номер, баня, бесідка)."""
-    fine_svcs = _svcs_by_cat(['штрафи'])
+    fine_svcs = _svcs_by_cat(_cats_for('fines') or ['штрафи'])
     win = dlg_win(parent, f"⚠️ Штраф — {room.get('number','')}", "420x460")
     sc = ctk.CTkScrollableFrame(win, fg_color=C['bg']); sc.pack(fill='both', expand=True, padx=10, pady=10)
     
@@ -20694,13 +20807,35 @@ def _make_search_combo(parent, items, on_change=None, placeholder="🔍 Почн
             lb.bind('<ButtonRelease-1>', lambda ev: _choose(lb.nearest(ev.y)))
             lb.bind('<MouseWheel>', lambda ev: lb.yview_scroll(int(-1*(ev.delta/120)), 'units'))
             state['pop'] = p; state['lb'] = lb
-            top.bind('<Button-1>', _outside, add='+')
-            top.bind('<Configure>', lambda ev: None, add='+')
+            if not state.get('bound'):
+                state['bound'] = True
+                top.bind('<Button-1>', _outside, add='+')
+                top.bind('<Configure>', lambda ev: _place() if ev.widget is top else None, add='+')
+                top.bind('<Unmap>', lambda ev: _close() if ev.widget is top else None, add='+')
+            state['miss'] = 0
+            def _watch():
+                if state['pop'] is None: return
+                try:
+                    if top.state() == 'iconic':
+                        _close(); return
+                    if top.focus_displayof() is None:
+                        state['miss'] += 1
+                        if state['miss'] >= 3: _close(); return
+                    else:
+                        state['miss'] = 0
+                except Exception: pass
+                e.after(300, _watch)
+            e.after(600, _watch)
         _fill(filter_text)
+        _place()
+        try: state['pop'].lift()
+        except Exception: pass
+    def _place():
         p = state['pop']
+        if p is None: return
         try:
             p.update_idletasks()
-            p.geometry(f"{row.winfo_width()}x{p.winfo_reqheight()}+{e.winfo_rootx()}+{e.winfo_rooty()+e.winfo_height()+2}")
+            p.geometry(f"{max(row.winfo_width(), 200)}x{p.winfo_reqheight()}+{e.winfo_rootx()}+{e.winfo_rooty()+e.winfo_height()+2}")
         except Exception: pass
     def _outside(ev):
         if state['pop'] is None: return
@@ -21187,7 +21322,7 @@ def _open_checkin_dlg(parent, room, click_date, on_save=None):
     lbl(fine_f,"⚠️  Штраф (необов'язково)",13,True).pack(anchor='w',padx=12,pady=(10,4))
     lbl(fine_f,"Якщо потрібно одразу нарахувати штраф при заселенні",10,color=C['text2']).pack(anchor='w',padx=12,pady=(0,4))
     fine_row=tk.Frame(fine_f,bg=C['card']); fine_row.pack(fill='x',padx=12,pady=(0,10))
-    fine_svcs_room=_svcs_by_cat(['штрафи'])
+    fine_svcs_room=_svcs_by_cat(_cats_for('fines') or ['штрафи'])
     fine_reason_opts_r=([s['name'] for s in fine_svcs_room] if fine_svcs_room else
         ["Пошкодження майна","Куріння","Пізній виїзд","Втрата ключа","Інше"])
     fine_reason_var_r=ctk.StringVar(value=fine_reason_opts_r[0])
@@ -26928,7 +27063,7 @@ class BookingDetailDlg(ctk.CTkToplevel):
         lbl(f1,"📋 Причина штрафу:",12,True).pack(anchor='w',padx=12,pady=(8,3))
         # Причини беремо з Налаштування → Меню (категорія «штрафи»); якщо там
         # порожньо — запасний список.
-        fine_svcs = [dict(x, category='штрафи') for x in (_svcs_by_cat(['штрафи']) or [])]
+        fine_svcs = [dict(x, category='штрафи') for x in (_svcs_by_cat(_cats_for('fines') or ['штрафи']) or [])]
         _fine_by_name = {_fix_mojibake(str(x.get('name') or '')).strip(): x for x in fine_svcs}
         reasons=["Пошкодження майна","Куріння в номері","Пізній виїзд",
                  "Тварини без дозволу","Втрата ключа","Порушення тиші","Інше"]
@@ -29760,12 +29895,37 @@ class RestaurantFrame(tk.Frame):
 
     # Категорії що НЕ відносяться до ресторану (виключаємо з меню ресторану)
     @property
+    def _RESTAURANT_INCL_CATS(self):
+        """Категорії, позиції яких показуються в Ресторані (Налаштування → Категорії меню)."""
+        try:
+            _cat_dest_load(force=True)
+            inc = tuple(_cats_for('restaurant'))
+            self._menu_dest_sig = _cat_dest_sig()
+            try: log_info(f"Ресторан: категорії меню = {inc}")
+            except Exception: pass
+            return inc or ('__none__',)
+        except Exception:
+            ex = set(self._RESTAURANT_EXCL_CATS)
+            return tuple(c for c in _MENU_BASE_CATS if c not in ex) or ('__none__',)
+
+    @property
     def _RESTAURANT_EXCL_CATS(self):
-        cfg = _get_logic_cfg()
-        return tuple(cfg.get('restaurant',{}).get('excluded_categories',['штрафи','бані','бесідки']))
+        try:
+            _cs = _cat_dest_load()['cats']
+            return tuple(c for c in _cs if 'restaurant' not in _cat_dests(c)) or ('штрафи', 'бані', 'бесідки')
+        except Exception:
+            cfg = _get_logic_cfg()
+            return tuple(cfg.get('restaurant',{}).get('excluded_categories',['штрафи','бані','бесідки']))
 
     def _load_data_async(self):
         """Викликається при повторному відкритті вкладки — оновлює відкриті замовлення."""
+        try:
+            _cat_dest_load(force=True)
+            if getattr(self, '_menu_dest_sig', None) != _cat_dest_sig():
+                self._load_menu_data()
+                self._rebuild_cats_and_fill()
+        except Exception as _e:
+            log_error("RestaurantFrame: оновлення меню за категоріями", _e)
         self._reload_open()
 
     def _load_menu_data_bg(self):
@@ -29989,9 +30149,9 @@ class RestaurantFrame(tk.Frame):
                                COALESCE(s.barcode,'') as barcode
                         FROM services s
                         WHERE s.active=true AND s.name NOT LIKE '__cat_placeholder_%%'
-                          AND COALESCE(s.category,'') NOT IN %s
+                          AND COALESCE(NULLIF(s.category,''),'other') IN %s
                         ORDER BY s.category,s.name
-                    """, (self._RESTAURANT_EXCL_CATS,))
+                    """, (self._RESTAURANT_INCL_CATS,))
                     cols = [d[0] for d in _cur.description]
                     rows = _cur.fetchall()
                     self._svcs_cache = [dict(zip(cols, row)) for row in rows]
@@ -32174,7 +32334,7 @@ class _BookableObjectFrame(tk.Frame):
         cat_keys = getattr(self, 'CAT_SERVICE_KEYS', None) or ['restaurant','minibar','other']
         svcs = _svcs_by_cat(cat_keys)
         if not svcs:
-            svcs = _svcs_by_cat(['restaurant','bar','minibar','laundry','transfer','бані','бесідки','other'])
+            svcs = _svcs_by_cat(_cats_for('services') or ['restaurant','bar','minibar','laundry','transfer','бані','бесідки','other'])
         if not svcs:
             messagebox.showwarning("", f"Немає послуг. Налаштування → Меню → категорія: {', '.join(cat_keys)}")
             return
@@ -33257,7 +33417,7 @@ def _open_sauna_checkin_dlg(parent, room, on_save=None, booking=None):
     fine_f2 = card(sc); fine_f2.pack(fill='x', padx=12, pady=5)
     lbl(fine_f2,"⚠️  Штраф (необов'язково)",13,True).pack(anchor='w',padx=12,pady=(10,4))
     fine_row2=tk.Frame(fine_f2,bg=C['card']); fine_row2.pack(fill='x',padx=12,pady=(0,10))
-    fine_svcs_obj=_svcs_by_cat(['штрафи'])
+    fine_svcs_obj=_svcs_by_cat(_cats_for('fines') or ['штрафи'])
     fine_reason_opts2=([s['name'] for s in fine_svcs_obj] if fine_svcs_obj else
         ["Пошкодження майна","Куріння","Пізній виїзд","Втрата ключа","Інше"])
     fine_reason_var2=ctk.StringVar(value=fine_reason_opts2[0])
@@ -40046,6 +40206,7 @@ class SettingsFrame(tk.Frame):
             ("🛏 Номери",         "_rooms_tab"),
             ("🏷 Категорії",      "_cats_tab"),
             ("🍽 Меню",           "_menu_tab"),
+            ("🏷 Категорії меню", "_menu_cats_tab"),
             ("🎨 Тема оформлення", "_theme_tab"),
             ("🪑 Столики",        "_tables_tab"),
             ("👥 Користувачі",    "_users_tab"),
@@ -41624,6 +41785,87 @@ class SettingsFrame(tk.Frame):
 
         btn(f, "🗑 Видалити обрану", _del_cat, C['red'], 200, height=34).pack(pady=(4,10))
         btn(f, "✖ Закрити", win.destroy, C['card2'], 120, height=34).pack(pady=(0,10))
+
+    def _menu_cats_tab(self, p):
+        """Налаштування → Категорії меню: список категорій, де вони показуються, кількість позицій."""
+        _SYSTEM = {'restaurant','bar','minibar','laundry','transfer','штрафи','бані','бесідки','other'}
+        f = tk.Frame(p, bg=C['card']); f.pack(fill='both', expand=True, padx=14, pady=12)
+        lbl(f, "🏷  Категорії меню", 18, True).pack(anchor='w')
+        lbl(f, "Категорія позиції визначає, де вона з'являється: Ресторан, Послуги, Штрафи, Бані, Бесідки. "
+               "Подвійний клік по колонці «Де показується» — вибір розділів галочками. "
+               "Призначити категорію позиціям — у розділі «Меню» (галочки + «Категорія вибраним»).",
+            10, color=C['text2']).pack(anchor='w', pady=(0, 8))
+        bar = tk.Frame(f, bg=C['card']); bar.pack(fill='x', pady=(0, 8))
+        ne = ent(bar, "Нова категорія…", w=240); ne.pack(side='left')
+        tw, tree = mktree(f, ['Категорія', 'Ключ', 'Де показується', 'Позицій'], 16, [220, 160, 260, 90])
+        tw.pack(fill='both', expand=True)
+        for _c_, _w_ in zip(['Категорія', 'Ключ', 'Де показується  ▾ (подвійний клік)', 'Позицій'], [220, 160, 300, 90]):
+            pass
+        for _col_, _h_ in zip(tree['columns'], ['Категорія', 'Ключ', 'Де показується  ▾ (подвійний клік)', 'Позицій']):
+            tree.heading(_col_, text=_h_)
+        def _cnt():
+            try:
+                from app.utils.db import get_conn as _gcn
+                with _gcn() as _c:
+                    with _c.cursor() as _cur:
+                        _cur.execute("SELECT category, COUNT(*) FROM services "
+                                     "WHERE name NOT LIKE '__cat_placeholder_%%' GROUP BY category")
+                        return {r[0]: r[1] for r in _cur.fetchall()}
+            except Exception: return {}
+        def _reload():
+            tree.delete(*tree.get_children())
+            cnt = _cnt()
+            for c in self._get_menu_cats():
+                lab = _MenuSheetFrame._CL.get(c, str(c).replace('_', ' ').capitalize())
+                tree.insert('', 'end', iid=c, values=(lab, c, _cat_dests_text(c), cnt.get(c, 0)))
+        def _add():
+            name = ne.get().strip().lower().replace(' ', '_')
+            if not name or name.startswith('🔍'): return
+            if name in self._get_menu_cats():
+                messagebox.showinfo("", f"Категорія '{name}' вже існує"); return
+            try:
+                from app.utils.db import get_conn as _gcm
+                with _gcm() as _c:
+                    with _c.cursor() as _cur:
+                        _cur.execute("INSERT INTO services(name, category, price, unit, active) VALUES(%s,%s,0,'шт',false) "
+                                     "ON CONFLICT DO NOTHING", (f'__cat_placeholder_{name}', name))
+                    _c.commit()
+            except Exception as ex:
+                messagebox.showerror("Помилка", str(ex)); return
+            ne.delete(0, 'end'); _reload()
+        def _del():
+            sel = tree.selection()
+            if not sel: messagebox.showwarning("", "Оберіть категорію"); return
+            cat = sel[0]
+            if cat in _SYSTEM:
+                messagebox.showwarning("🔒", f"Системну категорію '{cat}' не можна видалити."); return
+            n = _cnt().get(cat, 0)
+            if n and not messagebox.askyesno("⚠️ Увага", f"У категорії '{cat}' є позицій: {n}.\nПеренести їх у «Інше» і видалити категорію?"):
+                return
+            try:
+                from app.utils.db import get_conn as _gcm
+                with _gcm() as _c:
+                    with _c.cursor() as _cur:
+                        _cur.execute("UPDATE services SET category='other' WHERE category=%s AND name NOT LIKE '__cat_placeholder_%%'", (cat,))
+                        _cur.execute("DELETE FROM services WHERE category=%s AND name LIKE '__cat_placeholder_%%'", (cat,))
+                    _c.commit()
+                    try: _mirror_ref_write(_c, "UPDATE services SET category='other' WHERE category=%s AND name NOT LIKE '__cat_placeholder_%%'; "
+                                               "DELETE FROM services WHERE category=%s AND name LIKE '__cat_placeholder_%%'", (cat, cat))
+                    except Exception: pass
+            except Exception as ex:
+                messagebox.showerror("Помилка", str(ex)); return
+            _reload()
+        btn_fit(bar, "➕ Додати", _add, C['green'], pad=26, size=10, height=34).pack(side='left', padx=6)
+        btn_fit(bar, "🗑 Видалити", _del, C['red'], pad=26, size=10, height=34).pack(side='left')
+        refresh_btn(bar, _reload, side='right', padx=(6, 0), pady=0)
+        ne.bind('<Return>', lambda e: _add())
+        def _dbl(ev):
+            iid = tree.identify_row(ev.y)
+            if iid and tree.identify_region(ev.x, ev.y) == 'cell' and tree.identify_column(ev.x) == '#3':
+                _cat_dest_popup(tree, ev.x_root, ev.y_root, iid, on_change=_reload)
+        tree.bind('<Double-1>', _dbl)
+        _cat_dest_load(force=True)
+        _reload()
 
     def _menu_tab(self,p):
         """Вкладка «Меню»: редактор прямо у вікні налаштувань (як інші розділи)."""
@@ -46242,8 +46484,22 @@ class _MenuSheetFrame(tk.Frame):
            'transfer': 'Трансфер', 'штрафи': 'Штрафи', 'бані': 'Бані', 'бесідки': 'Бесідки',
            'other': 'Інше', 'до_кави': 'До кави', 'до_пива': 'До пива', 'до_чаю': 'До чаю',
            'кава-чай': 'Кава/Чай', 'кухня': 'Кухня', 'напої': 'Напої', 'молочка': 'Молочка'}
-    _COLS = ('name', 'unit', 'price', 'qty')
-    _DB = {'name': 'name', 'unit': 'unit', 'price': 'price', 'qty': 'quantity'}
+    _COLS = ('name', 'cat', 'where', 'unit', 'price', 'qty')
+    _DB = {'name': 'name', 'unit': 'unit', 'price': 'price', 'qty': 'quantity', 'cat': 'category'}
+    _SVC_CATS = ('restaurant', 'bar', 'minibar', 'laundry', 'transfer', 'бані', 'бесідки', 'other')
+
+    def _where(self, cat):
+        """Де показується позиція цієї категорії (налаштовується в Налаштування → Категорії меню)."""
+        return _cat_dests_text(cat or 'other')
+
+    def _all_cats(self):
+        keys = []
+        for it in self._data:
+            k = it['category'] or 'other'
+            if k not in keys: keys.append(k)
+        for k in self._extra_cats + list(self._CL.keys()):
+            if k not in keys: keys.append(k)
+        return keys
 
     def __init__(self, parent, user, extras=None):
         super().__init__(parent, bg=C['bg'])
@@ -46279,6 +46535,7 @@ class _MenuSheetFrame(tk.Frame):
         btn_fit(row1, "➕ Додати", self._add_item, C['green'], pad=26, size=10, height=36).pack(side='left', padx=(0, 3))
         btn_fit(row1, "🗑 Видалити", self._delete_selected, C['red'], pad=26, size=10, height=36).pack(side='left', padx=3)
         btn_fit(row1, "🏷 Нова категорія", self._add_category, '#8e44ad', pad=26, size=10, height=36).pack(side='left', padx=3)
+        btn_fit(row1, "☑ Категорія вибраним", self._bulk_set_cat, '#16a085', pad=26, size=10, height=36).pack(side='left', padx=3)
         if self._extras:
             _sep(row1)
             try: self._extras(row1)
@@ -46293,12 +46550,17 @@ class _MenuSheetFrame(tk.Frame):
         st.map('MenuSheet.Treeview', background=[('selected', '#cfe3ff')], foreground=[('selected', '#000000')])
         wrap = tk.Frame(self, bg=C['bg']); wrap.pack(fill='both', expand=True)
         vs = ttk.Scrollbar(wrap, orient='vertical'); vs.pack(side='right', fill='y')
-        self.tree = ttk.Treeview(wrap, columns=self._COLS, show='headings', style='MenuSheet.Treeview',
+        self.tree = ttk.Treeview(wrap, columns=self._COLS, show=('tree', 'headings'), style='MenuSheet.Treeview',
                                  selectmode='extended', yscrollcommand=vs.set)
         vs.config(command=self.tree.yview)
-        for c_, h_, w_, a_ in (('name', 'Назва', 520, 'w'), ('unit', 'Од.', 90, 'center'),
+        for c_, h_, w_, a_ in (('name', 'Назва', 360, 'w'), ('cat', 'Категорія ▾', 150, 'center'),
+                               ('where', 'Де показується', 190, 'center'), ('unit', 'Од.', 80, 'center'),
                                ('price', 'Ціна', 110, 'center'), ('qty', 'К-сть', 100, 'center')):
             self.tree.heading(c_, text=h_); self.tree.column(c_, width=w_, anchor=a_, minwidth=60)
+        self.tree.column('#0', width=46, stretch=False, anchor='center', minwidth=46)
+        self.tree.heading('#0', text='☑', command=self._toggle_all)
+        self._checked = set()
+        self.tree.bind('<Button-1>', self._on_click, add='+')
         self.tree.tag_configure('cat', background='#cfd8e3', foreground='#000000', font=('Segoe UI', 10, 'bold'))
         self.tree.tag_configure('odd', background='#f7f7f7')
         self.tree.tag_configure('even', background='#ffffff')
@@ -46348,13 +46610,15 @@ class _MenuSheetFrame(tk.Frame):
             groups.setdefault(k, [])
         total = 0
         for cat, items in groups.items():
-            self.tree.insert('', 'end', iid=f'cat::{cat}', values=(self._label(cat), '', '', ''), tags=('cat',))
+            self.tree.insert('', 'end', iid=f'cat::{cat}', text=('☑' if items and all(str(x['id']) in self._checked for x in items) else '☐'),
+                             values=(self._label(cat), '', self._where(cat), '', '', ''), tags=('cat',))
             for i, it in enumerate(items):
                 total += 1
                 qty = int(float(it['quantity'] or 0))
                 tags = ('odd' if i % 2 else 'even',) + (() if it['active'] else ('off',))
-                self.tree.insert('', 'end', iid=str(it['id']), tags=tags,
-                                 values=(it['name'], it['unit'] or 'шт', self._fmt_price(it['price']),
+                self.tree.insert('', 'end', iid=str(it['id']), tags=tags, text=self._ck(str(it['id'])),
+                                 values=(it['name'], self._label(it['category'] or 'other'), self._where(it['category']),
+                                         it['unit'] or 'шт', self._fmt_price(it['price']),
                                          qty if qty > 0 else '—'))
         self._sub.configure(text=f"Прайс-лист на {_d.date.today().strftime('%d.%m.%Y')} | Позицій: {total}")
 
@@ -46369,6 +46633,76 @@ class _MenuSheetFrame(tk.Frame):
 
     def _row_index(self, iid):
         return list(self.tree.get_children('')).index(iid)
+
+    # ── галочки вибору ──
+    def _ck(self, iid): return '☑' if iid in self._checked else '☐'
+
+    def _on_click(self, ev):
+        t = self.tree
+        if t.identify_column(ev.x) != '#0' or t.identify_region(ev.x, ev.y) not in ('tree', 'cell'): return
+        iid = t.identify_row(ev.y)
+        if not iid or str(iid).startswith('new::'): return 'break'
+        if str(iid).startswith('cat::'):
+            kids = self._group_items(iid)
+            on = not all(k in self._checked for k in kids)
+            for k in kids:
+                (self._checked.add if on else self._checked.discard)(k)
+                if t.exists(k): t.item(k, text=self._ck(k))
+            t.item(iid, text='☑' if on else '☐')
+        else:
+            (self._checked.discard if iid in self._checked else self._checked.add)(iid)
+            t.item(iid, text=self._ck(iid))
+        return 'break'
+
+    def _group_items(self, cat_iid):
+        kids = list(self.tree.get_children('')); out = []
+        i = kids.index(cat_iid) + 1 if cat_iid in kids else len(kids)
+        while i < len(kids) and not str(kids[i]).startswith('cat::'):
+            if not str(kids[i]).startswith('new::'): out.append(kids[i])
+            i += 1
+        return out
+
+    def _toggle_all(self):
+        allit = [i for i in self.tree.get_children('') if not str(i).startswith(('cat::', 'new::'))]
+        on = not all(i in self._checked for i in allit)
+        for i in allit:
+            (self._checked.add if on else self._checked.discard)(i)
+        for i in self.tree.get_children(''):
+            if str(i).startswith('cat::'): self.tree.item(i, text='☑' if on else '☐')
+            elif i in allit: self.tree.item(i, text=self._ck(i))
+
+    def _bulk_set_cat(self):
+        ids = [i for i in self._checked if self.tree.exists(i)]
+        if not ids:
+            messagebox.showinfo("", "Позначте галочками позиції, яким треба змінити категорію."); return
+        m = tk.Menu(self.tree, tearoff=0, font=('Segoe UI', 10))
+        for k in self._all_cats():
+            m.add_command(label=f"{self._label(k)}   →   {self._where(k)}",
+                          command=lambda k=k: self._apply_bulk_cat(ids, k))
+        x, y = self.winfo_pointerxy()
+        try: m.tk_popup(x, y)
+        finally: m.grab_release()
+
+    def _apply_bulk_cat(self, ids, cat):
+        if not messagebox.askyesno("Змінити категорію?",
+                f"Перенести позицій: {len(ids)} у категорію «{self._label(cat)}»?\n"
+                f"Вони показуватимуться: {self._where(cat)}"): return
+        try:
+            from app.utils.db import get_conn as _gc
+            with _gc() as _c:
+                with _c.cursor() as _cur:
+                    for i in ids:
+                        _cur.execute("UPDATE services SET category=%s WHERE id=%s", (cat, int(i)))
+                _c.commit()
+                try:
+                    for i in ids:
+                        _mirror_ref_write(_c, "UPDATE services SET category=%s WHERE id=%s", (cat, int(i)))
+                except Exception: pass
+        except Exception as e:
+            log_error("_MenuSheetFrame bulk cat", e)
+            messagebox.showerror("Помилка збереження", str(e)); return
+        self._checked.clear()
+        self._load()
 
     # ── додавання ──
     def _add_category(self):
@@ -46403,7 +46737,7 @@ class _MenuSheetFrame(tk.Frame):
         iid = f'new::{self._new_seq}'
         if not hasattr(self, '_new_cat'): self._new_cat = {}
         self._new_cat[iid] = cat
-        self.tree.insert('', pos, iid=iid, values=('', 'шт', '0₴', '—'), tags=('even',))
+        self.tree.insert('', pos, iid=iid, values=('', self._label(cat), self._where(cat), 'шт', '0₴', '—'), tags=('even',))
         self.tree.selection_set(iid); self.tree.see(iid)
         self.after(60, lambda: self._edit(iid, 'name'))
 
@@ -46438,10 +46772,47 @@ class _MenuSheetFrame(tk.Frame):
         t = self.tree
         if t.identify_region(ev.x, ev.y) != 'cell': return
         iid = t.identify_row(ev.y)
-        if not iid or str(iid).startswith('cat::'): return
+        if not iid: return
+        if t.identify_column(ev.x) == '#0': return
+        if str(iid).startswith('cat::'):
+            if t.identify_column(ev.x) == '#3':
+                _cat_dest_popup(t, ev.x_root, ev.y_root, str(iid)[5:], on_change=self._fill)
+            return
         try: col = self._COLS[int(t.identify_column(ev.x)[1:]) - 1]
         except Exception: return
+        if col == 'where':
+            cat = self._cat_of(iid)
+            if cat: _cat_dest_popup(self.tree, ev.x_root, ev.y_root, cat, on_change=self._fill)
+            return
+        if col == 'cat': self._pick_cat(iid, ev); return
         self._edit(iid, col)
+
+    def _pick_cat(self, iid, ev):
+        """Вибір категорії позиції зі списку (змінює, де вона показується)."""
+        if str(iid).startswith('new::'):
+            messagebox.showinfo("", "Спочатку введіть назву нової позиції."); return
+        m = tk.Menu(self.tree, tearoff=0, font=('Segoe UI', 10))
+        for k in self._all_cats():
+            m.add_command(label=f"{self._label(k)}   →   {self._where(k)}",
+                          command=lambda k=k: self._set_cat(iid, k))
+        try: m.tk_popup(ev.x_root, ev.y_root)
+        finally: m.grab_release()
+
+    def _set_cat(self, iid, cat):
+        try:
+            from app.utils.db import get_conn as _gc
+            with _gc() as _c:
+                with _c.cursor() as _cur:
+                    _cur.execute("UPDATE services SET category=%s WHERE id=%s", (cat, int(iid)))
+                _c.commit()
+                try: _mirror_ref_write(_c, "UPDATE services SET category=%s WHERE id=%s", (cat, int(iid)))
+                except Exception: pass
+        except Exception as e:
+            log_error("_MenuSheetFrame set_cat", e)
+            messagebox.showerror("Помилка збереження", str(e)); return
+        self._load()
+        try: self.tree.selection_set(str(iid)); self.tree.see(str(iid))
+        except Exception: pass
 
     def _edit(self, iid, col):
         t = self.tree
@@ -46497,7 +46868,8 @@ class _MenuSheetFrame(tk.Frame):
             return 'break'
         ed.bind('<Return>', lambda e: _commit(e, 'price' if (is_new and col == 'name') else None))
         ed.bind('<KP_Enter>', lambda e: _commit(e, 'price' if (is_new and col == 'name') else None))
-        ed.bind('<Tab>', lambda e: _commit(e, self._COLS[min(idx + 1, len(self._COLS) - 1)]))
+        _ed_cols = [c for c in self._COLS if c not in ('cat', 'where')]
+        ed.bind('<Tab>', lambda e: _commit(e, _ed_cols[min(_ed_cols.index(col) + 1, len(_ed_cols) - 1)]))
         ed.bind('<FocusOut>', lambda e: _commit(e))
         ed.bind('<Escape>', _cancel)
 
