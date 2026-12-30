@@ -117,7 +117,7 @@ import time as _time_mod
 import queue as _queue_mod
 import traceback as _tb_mod
 
-APP_VERSION = "2.4.1"  # Версія — змінюйте при кожному оновленні
+APP_VERSION = "2.4.4"  # Версія — змінюйте при кожному оновленні
 SYNC_INTERVAL = 60    # секунд між автосинхронізаціями
 
 # За рішенням: при збої зв'язку з сервером програма повинна показувати
@@ -14824,6 +14824,46 @@ class HotelApp(ctk.CTk):
             except Exception:
                 pass
 
+        self._shift_sig = '__unset__'
+        def _fetch_shift():
+            """Кожні ~15 с перевіряє, чия зараз відкрита зміна. Якщо змінилась (закрив/відкрив адмін чи інший
+            касир) — оновлює напис зміни, кнопки та дашборд на цьому комп'ютері."""
+            try:
+                from app.utils.db import query as _q
+                row = _q("SELECT id, username FROM shifts WHERE status='open' ORDER BY id DESC LIMIT 1", fetch='one')
+                sid = row['id'] if row else None
+                owner = row['username'] if row else None
+                sig = (sid, owner)
+                if sig == self._shift_sig: return
+                label = '—'
+                if sid:
+                    st = get_session_start(sid)
+                    if st:
+                        label = (f"з {st.strftime('%H:%M')}" if st.date() == _d.date.today()
+                                 else f"з {st.strftime('%d.%m %H:%M')}")
+                        if owner and owner != (self.user or {}).get('username'): label += f" ({owner})"
+                def _ui():
+                    try:
+                        prev = self._shift_sig; self._shift_sig = sig
+                        if prev == '__unset__': return
+                        dash = self._frame_cache.get('dashboard')
+                        if dash is not None:
+                            try:
+                                dash._shift_lbl.configure(
+                                    text=f"👤 {(self.user or {}).get('full_name','')}  |  Зміна {label}",
+                                    text_color=C['green'])
+                                dash._set_shift_buttons(sid is not None)
+                            except Exception: pass
+                            try: dash._load_data_async()
+                            except Exception: pass
+                        self._set_status("Зміна змінилась: " + (f"відкрита {label}" if sid else "відкритої зміни немає"))
+                        try: self._set_shift_buttons(sid is not None)
+                        except Exception: pass
+                    except Exception: pass
+                self.after(0, _ui)
+            except Exception:
+                pass
+
         def _fetch_srv_time():
             try:
                 from app.utils.db import query as _q
@@ -14844,11 +14884,14 @@ class HotelApp(ctk.CTk):
                     _th.Thread(target=_fetch_srv_time, daemon=True).start()
                 if int(_t.time()) % 20 == 0:
                     _th.Thread(target=_fetch_users, daemon=True).start()
+                if int(_t.time()) % 15 == 0:
+                    _th.Thread(target=_fetch_shift, daemon=True).start()
                 self.after(1000, _tick)
             except Exception:
                 pass
         _th.Thread(target=_fetch_srv_time, daemon=True).start()
         _th.Thread(target=_fetch_users, daemon=True).start()
+        _th.Thread(target=_fetch_shift, daemon=True).start()
         _tick()
 
     def _set_status(self, text):
@@ -16983,6 +17026,16 @@ class DashboardFrame(tk.Frame):
             self._set_shift_buttons(str(shift_label).strip() != '—')
         except Exception:
             pass
+        # Після входу нового рецепціоніста (зміни немає) — одразу пропонуємо відкрити її: ввід залишків.
+        # Один раз за сеанс; якщо скасував — лишається кнопка «☀ Відкрити зміну» в меню.
+        try:
+            _app_ = self.winfo_toplevel()
+            if (str(shift_label).strip() == '—' and not getattr(_app_, '_auto_shift_prompted', False)
+                    and not _is_admin_user(self.user)):
+                _app_._auto_shift_prompted = True
+                self.after(700, self._open_shift_click)
+        except Exception as _eas:
+            log_error("auto open shift", _eas)
 
         free_r      = sum(1 for r in rooms if r.get('status')=='free')
         occ_r       = sum(1 for r in rooms if r.get('status') in ('occupied','checkedin'))
@@ -36299,7 +36352,6 @@ class ReportsFrame(tk.Frame):
                         "Продовжити закриття зміни?"
                     ):
                         return
-                return
             # Зберегти запис Z-звіту окремо (не в payments — там NOT NULL booking_id)
             import os, json
             zdir = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'data')
@@ -38672,7 +38724,6 @@ class ReportsFrame(tk.Frame):
                                 "Продовжити закриття зміни?"
                             ):
                                 return
-                        return
                     # Зберегти запис Z-звіту окремо (не в payments — там NOT NULL booking_id)
                     # Використаємо примітку в таблиці payments через фіктивне booking_id=1
                     # або через окрему логіку — зберігаємо у файл + позначаємо прапором
@@ -46704,6 +46755,11 @@ class _MenuSheetFrame(tk.Frame):
         except Exception as e:
             log_error("_MenuSheetFrame bulk cat", e)
             messagebox.showerror("Помилка збереження", str(e)); return
+        for _i in ids:
+            _it0 = next((x for x in self._data if str(x['id']) == str(_i)), None)
+            if _it0 is not None and (_it0.get('category') or 'other') != cat:
+                _log_menu_change(self.user, int(_i), _it0.get('name'), cat, 'category',
+                                 self._label(_it0.get('category') or 'other'), self._label(cat), 'масова зміна категорії')
         self._checked.clear()
         self._load()
 
@@ -46768,6 +46824,11 @@ class _MenuSheetFrame(tk.Frame):
         except Exception as e:
             log_error("_MenuSheetFrame delete", e)
             messagebox.showerror("Помилка", str(e)); return
+        for _i in ids:
+            _it0 = next((x for x in self._data if str(x['id']) == str(_i)), None)
+            if _it0 is not None:
+                _log_menu_change(self.user, int(_i), _it0.get('name'), _it0.get('category'), 'delete',
+                                 f"{float(_it0.get('price') or 0):.0f} ₴", None)
         self._load()
 
     # ── редагування в клітинці ──
@@ -46802,6 +46863,7 @@ class _MenuSheetFrame(tk.Frame):
         finally: m.grab_release()
 
     def _set_cat(self, iid, cat):
+        _it0 = next((i for i in self._data if str(i['id']) == str(iid)), None)
         try:
             from app.utils.db import get_conn as _gc
             with _gc() as _c:
@@ -46813,6 +46875,9 @@ class _MenuSheetFrame(tk.Frame):
         except Exception as e:
             log_error("_MenuSheetFrame set_cat", e)
             messagebox.showerror("Помилка збереження", str(e)); return
+        if _it0 is not None and (_it0.get('category') or 'other') != cat:
+            _log_menu_change(self.user, int(iid), _it0.get('name'), cat, 'category',
+                             self._label(_it0.get('category') or 'other'), self._label(cat))
         self._load()
         try: self.tree.selection_set(str(iid)); self.tree.see(str(iid))
         except Exception: pass
@@ -46878,6 +46943,18 @@ class _MenuSheetFrame(tk.Frame):
 
     def _save_cell(self, iid, col, val, next_col=None):
         t = self.tree
+        _it0 = None; _reason = ''
+        if not str(iid).startswith('new::'):
+            _it0 = next((i for i in self._data if str(i['id']) == str(iid)), None)
+            _fld = self._DB.get(col, col)
+            if _it0 is not None and col == 'price' and abs(float(_it0.get('price') or 0) - float(val)) > 0.005:
+                from tkinter import simpledialog as _sd
+                _reason = _sd.askstring("Причина зміни ціни",
+                                        f"«{_it0['name']}»: {float(_it0.get('price') or 0):.0f} → {float(val):.0f} ₴\nВкажіть причину зміни:",
+                                        parent=self) or ''
+                if not _reason.strip():
+                    messagebox.showwarning("", "Без причини ціну не змінено.")
+                    self._fill(); return
         try:
             from app.utils.db import get_conn as _gc
             with _gc() as _c:
@@ -46891,6 +46968,7 @@ class _MenuSheetFrame(tk.Frame):
                         _c.commit()
                         self._data.append({'id': new_id, 'name': val, 'category': cat, 'price': 0,
                                            'unit': 'шт', 'quantity': 0, 'active': True})
+                        _log_menu_change(self.user, new_id, val, cat, 'add', None, val)
                         vals = list(t.item(iid, 'values')); vals[0] = val
                         pos = t.index(iid); t.delete(iid)
                         t.insert('', pos, iid=str(new_id), values=vals, tags=('even',))
@@ -46903,6 +46981,15 @@ class _MenuSheetFrame(tk.Frame):
         except Exception as e:
             log_error("_MenuSheetFrame save", e)
             messagebox.showerror("Помилка збереження", str(e)); return
+        if _it0 is not None:
+            _k = 'quantity' if col == 'qty' else self._DB[col]
+            _ov = _it0.get(_k)
+            def _n(v):
+                try: return f"{float(v):.2f}".rstrip('0').rstrip('.')
+                except Exception: return str(v)
+            _o2, _n2 = (_n(_ov), _n(val)) if col in ('price', 'qty') else (str(_ov), str(val))
+            if _o2 != _n2:
+                _log_menu_change(self.user, int(iid), _it0.get('name'), _it0.get('category'), col, _o2, _n2, _reason.strip())
         for it in self._data:
             if str(it['id']) == str(iid):
                 it[self._DB[col] if col != 'qty' else 'quantity'] = val
@@ -46913,6 +47000,140 @@ class _MenuSheetFrame(tk.Frame):
         if next_col and next_col != col:
             self.after(40, lambda: self._edit(iid, next_col))
 
+
+
+_MENU_FIELD_UA = {'name': 'Назва', 'price': 'Ціна', 'unit': 'Одиниця', 'qty': 'Кількість',
+                  'category': 'Категорія', 'add': 'Нова позиція', 'delete': 'Видалено'}
+
+def _ensure_menu_log():
+    from app.utils.db import get_conn as _gcm
+    with _gcm() as _c:
+        with _c.cursor() as _cur:
+            _cur.execute("""CREATE TABLE IF NOT EXISTS menu_change_log(
+                id SERIAL PRIMARY KEY, changed_at TIMESTAMP DEFAULT now(), who TEXT, item_id INTEGER,
+                item_name TEXT, category TEXT, field TEXT, old_value TEXT, new_value TEXT, reason TEXT)""")
+        _c.commit()
+
+def _log_menu_change(user, item_id, item_name, category, field, old, new, reason=''):
+    """Журнал змін меню: коли, хто, яку позицію, що змінив, було/стало, навіщо."""
+    try:
+        who = ''
+        if isinstance(user, dict): who = user.get('full_name') or user.get('username') or ''
+        if not who: who = _FINE_USER.get('name') or ''
+        _ensure_menu_log()
+        from app.utils.db import get_conn as _gcm
+        with _gcm() as _c:
+            with _c.cursor() as _cur:
+                _cur.execute("""INSERT INTO menu_change_log(who,item_id,item_name,category,field,old_value,new_value,reason)
+                                VALUES(%s,%s,%s,%s,%s,%s,%s,%s)""",
+                             (who, item_id, item_name, category, field,
+                              None if old is None else str(old), None if new is None else str(new), reason or ''))
+            _c.commit()
+    except Exception as _e:
+        try: log_error("_log_menu_change", _e)
+        except Exception: pass
+
+
+class MenuChangeLogFrame(tk.Frame):
+    """Історія змін меню: коли, хто, що змінив, було/стало, причина, скільки разів."""
+    def __init__(self, parent, user):
+        super().__init__(parent, bg=C['bg'])
+        self.user = user
+        import datetime as _d0
+        self._from = None; self._to = None; self._data = []
+        bar = card(self); bar.pack(fill='x', pady=(0, 8))
+        top = tk.Frame(bar, bg=C['card']); top.pack(fill='x', padx=14, pady=(12, 4))
+        lbl(top, "📜  Історія змін меню", 18, True).pack(side='left')
+        refresh_btn(top, self._load, side='right', padx=(6, 0), pady=0)
+        self._search = ent(top, "🔍 Позиція, хто, причина…", w=240); self._search.pack(side='right', padx=(0, 6))
+        self._search.bind('<KeyRelease>', lambda e: self._fill())
+        r = tk.Frame(bar, bg=C['card']); r.pack(fill='x', padx=14, pady=(0, 6))
+        lbl(r, "Період:  з", 11, color=C['text2']).pack(side='left', padx=(0, 4))
+        self._b1 = btn_fit(r, "усі дати", lambda: self._pick('from'), C['card2'], pad=26, size=10, height=32); self._b1.pack(side='left')
+        lbl(r, "по", 11, color=C['text2']).pack(side='left', padx=6)
+        self._b2 = btn_fit(r, "усі дати", lambda: self._pick('to'), C['card2'], pad=26, size=10, height=32); self._b2.pack(side='left')
+        btn_fit(r, "Сьогодні", lambda: self._set(_d0.date.today(), _d0.date.today()), C['accent'], pad=26, size=10, height=32).pack(side='left', padx=(8, 3))
+        btn_fit(r, "7 днів", lambda: self._set(_d0.date.today() - _d0.timedelta(days=6), _d0.date.today()), C['card2'], pad=26, size=10, height=32).pack(side='left', padx=3)
+        btn_fit(r, "Усі", lambda: self._set(None, None), C['card2'], pad=26, size=10, height=32).pack(side='left', padx=3)
+        self._kind = tk.StringVar(value='Усі зміни')
+        cb = ttk.Combobox(r, textvariable=self._kind, state='readonly', width=16,
+                          values=['Усі зміни', 'Ціна', 'Назва', 'Кількість', 'Категорія', 'Одиниця', 'Нова позиція', 'Видалено'])
+        cb.pack(side='left', padx=(10, 0)); cb.bind('<<ComboboxSelected>>', lambda e: self._fill())
+        btn_fit(r, "🖨 Друк", lambda: _print_tree_table(self._tree, "Історія змін меню", self.user),
+                '#2980b9', pad=26, size=10, height=32).pack(side='right')
+        self._info = lbl(bar, "", 10, color=C['text2']); self._info.pack(anchor='w', padx=14, pady=(0, 10))
+        cols = ('dt', 'who', 'item', 'cat', 'field', 'old', 'new', 'n', 'reason')
+        f, t = mktree(self, cols, 20, [130, 150, 260, 120, 110, 150, 150, 80, 240])
+        for c_, h_ in zip(cols, ('Дата/час', 'Хто змінив', 'Позиція', 'Категорія', 'Що змінено', 'Було', 'Стало',
+                                 'Зміна №', 'Причина')):
+            t.heading(c_, text=h_)
+        f.pack(fill='both', expand=True)
+        self._tree = t
+        t.tag_configure('up', foreground='#ff7a7a'); t.tag_configure('down', foreground='#5fd98a')
+        self.after(80, self._load)
+
+    def _set(self, d1, d2):
+        self._from, self._to = d1, d2
+        for b, d in ((self._b1, d1), (self._b2, d2)):
+            try: b.configure(text=d.strftime('%d.%m.%Y') if d else 'усі дати')
+            except Exception: pass
+        self._fill()
+
+    def _pick(self, which):
+        import datetime as _d1
+        cur = (self._from if which == 'from' else self._to) or _d1.date.today()
+        btn_ = self._b1 if which == 'from' else self._b2
+        def _cb(d):
+            if which == 'from': self._set(d, self._to if (self._to and self._to >= d) else None)
+            else: self._set(self._from if (self._from and self._from <= d) else None, d)
+        _pick_date_popup(btn_, cur, _cb)
+
+    def _load(self):
+        try:
+            _ensure_menu_log()
+            from app.utils.db import get_conn as _gcm
+            with _gcm() as _c:
+                with _c.cursor() as _cur:
+                    _cur.execute("""SELECT changed_at, who, item_id, item_name, category, field, old_value, new_value, reason
+                                    FROM menu_change_log ORDER BY changed_at, id""")
+                    self._data = list(_cur.fetchall())
+        except Exception as e:
+            log_error("MenuChangeLogFrame._load", e); self._data = []
+        self._fill()
+
+    def _fill(self):
+        import datetime as _d
+        t = self._tree; t.delete(*t.get_children())
+        q = (self._search.get() or '').strip().lower()
+        if q.startswith('🔍'): q = ''
+        kind = self._kind.get()
+        lim = _d.datetime.combine(self._from, _d.time.min) if self._from else None
+        lim_to = _d.datetime.combine(self._to, _d.time.max) if self._to else None
+        seq = {}; rows = []
+        for r in self._data:
+            key = (r[2], r[5]); seq[key] = seq.get(key, 0) + 1
+            rows.append((r, seq[key]))
+        by_item = {}; by_field = {}; shown = 0
+        for r, n in reversed(rows):
+            at, who, iid, name, cat, field, old, new, reason = r
+            fl = _MENU_FIELD_UA.get(field, field)
+            if kind != 'Усі зміни' and fl != kind: continue
+            if lim and at and at < lim: continue
+            if lim_to and at and at > lim_to: continue
+            if q and q not in f"{name} {who} {reason} {cat}".lower(): continue
+            tag = ()
+            if field == 'price':
+                try: tag = ('up',) if float(new) > float(old) else ('down',)
+                except Exception: pass
+                o = f"{old} ₴" if old not in (None, '') else '—'; nw = f"{new} ₴" if new not in (None, '') else '—'
+            else:
+                o = old if old not in (None, '') else '—'; nw = new if new not in (None, '') else '—'
+            by_item[name] = by_item.get(name, 0) + 1; by_field[fl] = by_field.get(fl, 0) + 1; shown += 1
+            t.insert('', 'end', values=(at.strftime('%d.%m.%Y %H:%M') if at else '', who or '—', name or '—', cat or '—',
+                                        fl, o, nw, n, reason or '—'), tags=tag)
+        top = sorted(by_item.items(), key=lambda x: -x[1])[:5]
+        self._info.configure(text=f"Змін: {shown}  ·  " + ", ".join(f"{k}: {v}" for k, v in by_field.items())
+                                  + ("  ·  найчастіше: " + "; ".join(f"{k} — {v} р." for k, v in top) if top else ""))
 
 
 def _embed_menu_editor(host, user):
@@ -46933,9 +47154,25 @@ def _embed_menu_editor(host, user):
         _b("🖨 Друк", lambda: helper._menu_print_html(), '#2980b9')
         _b("🔧 Кракозябри", lambda: helper._menu_fix_mojibake(), '#d35400')
 
-    sheet = _MenuSheetFrame(host, user, extras=_extras)
+    tabs = tk.Frame(host, bg=C['bg']); tabs.pack(fill='x', padx=12, pady=(8, 0))
+    page = tk.Frame(host, bg=C['bg']); page.pack(fill='both', expand=True, padx=12, pady=8)
+    sheet = _MenuSheetFrame(page, user, extras=_extras)
     helper._menu_sheet = sheet
-    sheet.pack(fill='both', expand=True, padx=12, pady=12)
+    hist = MenuChangeLogFrame(page, user)
+    _tb = {}
+    def _show(k):
+        sheet.pack_forget(); hist.pack_forget()
+        (sheet if k == 'menu' else hist).pack(fill='both', expand=True)
+        for kk, b in _tb.items():
+            try: b.configure(fg_color=C['accent'] if kk == k else C['card2'])
+            except Exception: pass
+        if k == 'hist':
+            try: hist._load()
+            except Exception: pass
+    for k, txt in (('menu', '🍽 Меню'), ('hist', '📜 Історія змін меню')):
+        b = btn_fit(tabs, txt, lambda k=k: _show(k), C['card2'], pad=26, size=10, height=34)
+        b.pack(side='left', padx=(0, 4)); _tb[k] = b
+    _show('menu')
     host._menu_helper = helper
     host._menu_sheet_w = sheet
     return sheet
