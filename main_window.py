@@ -117,7 +117,7 @@ import time as _time_mod
 import queue as _queue_mod
 import traceback as _tb_mod
 
-APP_VERSION = "2.3.11"  # Версія — змінюйте при кожному оновленні
+APP_VERSION = "2.4.1"  # Версія — змінюйте при кожному оновленні
 SYNC_INTERVAL = 60    # секунд між автосинхронізаціями
 
 # За рішенням: при збої зв'язку з сервером програма повинна показувати
@@ -41284,7 +41284,9 @@ class SettingsFrame(tk.Frame):
                 self.config(cursor='watch'); self.update_idletasks()
                 save_category({'name':_name,'description':_desc+f' [tariff:{_tar}]',
                                'base_price':_price,'capacity':_cap},cat['id'])
-                if _rec_hist: _record_price_change(cat['id'],_old_p,_price)
+                if _rec_hist:
+                    _record_price_change(cat['id'],_old_p,_price)
+                    _log_price_change(None, cat['id'], _name, 'price', _old_p, _price, 0, '', 'Налаштування → Категорії')
                 if col_name=='price':
                     _invalidate_price_caches()
                     _sync_booking_prices_with_categories(force=True)
@@ -41562,6 +41564,7 @@ class SettingsFrame(tk.Frame):
                                'capacity':_cap_val}, cat['id'] if cat else None)
                 if _rec_hist:
                     _record_price_change(cat['id'], _old_p, _price_val)
+                    _log_price_change(None, cat['id'], flds['name'].get().strip(), 'price', _old_p, _price_val, 0, '', 'Налаштування → Категорії')
                 # Ціна вихідних: зберігаємо окремо (id нової категорії шукаємо за назвою)
                 try:
                     from app.utils.db import query as _qwk
@@ -47410,6 +47413,34 @@ class ExtensionsFrame(tk.Frame):
         except Exception: pass
 
 
+def _ensure_price_log():
+    from app.utils.db import get_conn as _gcp
+    with _gcp() as _c:
+        with _c.cursor() as _cur:
+            _cur.execute("""CREATE TABLE IF NOT EXISTS price_change_log(
+                id SERIAL PRIMARY KEY, changed_at TIMESTAMP DEFAULT now(), who TEXT,
+                category_id INTEGER, category_name TEXT, kind TEXT, old_value NUMERIC, new_value NUMERIC,
+                rooms_count INTEGER, rooms TEXT, reason TEXT, source TEXT)""")
+        _c.commit()
+
+def _log_price_change(user, cid, cat_name, kind, old, new, rooms_count=0, reason='', source='Зміна цін', rooms=''):
+    """Журнал змін цін: коли, хто, що, було/стало, навіщо."""
+    try:
+        who = ''
+        if isinstance(user, dict): who = user.get('full_name') or user.get('username') or ''
+        if not who: who = _FINE_USER.get('name') or ''
+        _ensure_price_log()
+        from app.utils.db import get_conn as _gcp
+        with _gcp() as _c:
+            with _c.cursor() as _cur:
+                _cur.execute("""INSERT INTO price_change_log(who,category_id,category_name,kind,old_value,new_value,
+                                rooms_count,rooms,reason,source) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+                             (who, cid, cat_name, kind, old, new, int(rooms_count or 0), rooms, reason or '', source))
+            _c.commit()
+    except Exception as _e:
+        try: log_error("_log_price_change", _e)
+        except Exception: pass
+
 class RoomPricesFrame(tk.Frame):
     """Вкладка «Зміна цін номерів»: відмітити кілька номерів, задати ціну — змінюється всюди.
     Ціна номера в програмі береться з його КАТЕГОРІЇ, тому нова ціна записується в категорії
@@ -47419,11 +47450,28 @@ class RoomPricesFrame(tk.Frame):
         self.user = user
         self._rows = []          # [{id, number, floor, cid, cat, price, wk, hourly, desc, cap}]
         self._checked = set()    # id номерів
+        self._tabs = tk.Frame(self, bg=C['bg']); self._tabs.pack(fill='x', padx=12, pady=(0, 6))
+        self._page_main = tk.Frame(self, bg=C['bg'])
+        self._page_hist = tk.Frame(self, bg=C['bg'])
+        self._tab_btns = {}
+        for key, txt in (('main', '💲 Зміна цін'), ('hist', '📜 Історія змін цін')):
+            b = btn_fit(self._tabs, txt, lambda k=key: self._show_page(k), C['card2'], pad=26, size=10, height=34)
+            b.pack(side='left', padx=(0, 4)); self._tab_btns[key] = b
         self._build()
+        self._build_hist()
+        self._show_page('main')
         self.after(60, self._load)
 
+    def _show_page(self, key):
+        self._page_main.pack_forget(); self._page_hist.pack_forget()
+        (self._page_main if key == 'main' else self._page_hist).pack(fill='both', expand=True)
+        for k, b in self._tab_btns.items():
+            try: b.configure(fg_color=C['accent'] if k == key else C['card2'])
+            except Exception: pass
+        if key == 'hist': self._load_hist()
+
     def _build(self):
-        bar = card(self); bar.pack(fill='x', pady=(0, 8), padx=12)
+        bar = card(self._page_main); bar.pack(fill='x', pady=(0, 8), padx=12)
         top = tk.Frame(bar, bg=C['card']); top.pack(fill='x', padx=14, pady=(12, 6))
         tl = tk.Frame(top, bg=C['card']); tl.pack(side='left')
         lbl(tl, "💲  Зміна цін номерів", 20, True).pack(anchor='w')
@@ -47447,10 +47495,12 @@ class RoomPricesFrame(tk.Frame):
         self._price = ent(r1, "напр. 1200", w=120); self._price.pack(side='left', padx=(0, 10))
         lbl(r1, "Ціна вихідних, ₴ (необов’язково):", 11).pack(side='left', padx=(0, 4))
         self._wk = ent(r1, "", w=110); self._wk.pack(side='left', padx=(0, 10))
+        lbl(r1, "Причина:", 11).pack(side='left', padx=(0, 4))
+        self._reason = ent(r1, "навіщо змінюєте", w=190); self._reason.pack(side='left', padx=(0, 10))
         btn_fit(r1, "💾 Застосувати до вибраних", self._apply, C['green'], pad=26, size=10, height=36).pack(side='left', padx=3)
         self._info = lbl(bar, "", 10, color=C['text2']); self._info.pack(anchor='w', padx=14, pady=(0, 10))
 
-        f, t = mktree(self, ('chk', 'number', 'cat', 'floor', 'price', 'wk', 'cnt'), 20,
+        f, t = mktree(self._page_main, ('chk', 'number', 'cat', 'floor', 'price', 'wk', 'cnt'), 20,
                       [60, 120, 260, 80, 140, 140, 120])
         for c_, h_ in (('chk', '✔'), ('number', 'Номер'), ('cat', 'Категорія'), ('floor', 'Поверх'),
                        ('price', 'Ціна/ніч'), ('wk', 'Ціна вихідних'), ('cnt', 'Номерів у категорії')):
@@ -47460,6 +47510,122 @@ class RoomPricesFrame(tk.Frame):
         self.tree = t
         t.bind('<Button-1>', self._on_click)
         t.tag_configure('on', background='#1f4d2e')
+
+    # ── Історія змін цін ──
+    def _build_hist(self):
+        P = self._page_hist
+        bar = card(P); bar.pack(fill='x', pady=(0, 8), padx=12)
+        top = tk.Frame(bar, bg=C['card']); top.pack(fill='x', padx=14, pady=(12, 4))
+        lbl(top, "📜  Історія змін цін", 18, True).pack(side='left')
+        refresh_btn(top, self._load_hist, side='right', padx=(6, 0), pady=0)
+        self._h_search = ent(top, "🔍 Категорія, хто, причина…", w=240)
+        self._h_search.pack(side='right', padx=(0, 6))
+        self._h_search.bind('<KeyRelease>', lambda e: self._fill_hist())
+        r = tk.Frame(bar, bg=C['card']); r.pack(fill='x', padx=14, pady=(0, 6))
+        import datetime as _d0
+        self._h_from = None; self._h_to = None
+        lbl(r, "Період:  з", 11, color=C['text2']).pack(side='left', padx=(0, 4))
+        self._h_b1 = btn_fit(r, "усі дати", lambda: self._h_pick('from'), C['card2'], pad=26, size=10, height=32)
+        self._h_b1.pack(side='left')
+        lbl(r, "по", 11, color=C['text2']).pack(side='left', padx=6)
+        self._h_b2 = btn_fit(r, "усі дати", lambda: self._h_pick('to'), C['card2'], pad=26, size=10, height=32)
+        self._h_b2.pack(side='left')
+        btn_fit(r, "Сьогодні", lambda: self._h_set(_d0.date.today(), _d0.date.today()), C['accent'], pad=26, size=10, height=32).pack(side='left', padx=(8, 3))
+        btn_fit(r, "7 днів", lambda: self._h_set(_d0.date.today() - _d0.timedelta(days=6), _d0.date.today()), C['card2'], pad=26, size=10, height=32).pack(side='left', padx=3)
+        btn_fit(r, "Усі", lambda: self._h_set(None, None), C['card2'], pad=26, size=10, height=32).pack(side='left', padx=3)
+        btn_fit(r, "🖨 Друк", lambda: _print_tree_table(self._h_tree, "Історія змін цін", self.user),
+                '#2980b9', pad=26, size=10, height=32).pack(side='right')
+        self._h_info = lbl(bar, "", 10, color=C['text2']); self._h_info.pack(anchor='w', padx=14, pady=(0, 10))
+        cols = ('dt', 'who', 'cat', 'kind', 'old', 'new', 'diff', 'n', 'rooms', 'reason', 'src')
+        f, t = mktree(P, cols, 20, [130, 150, 190, 110, 90, 90, 90, 80, 220, 220, 150])
+        for c_, h_ in zip(cols, ('Дата/час', 'Хто змінив', 'Категорія', 'Що змінено', 'Було', 'Стало', 'Різниця',
+                                'Зміна №', 'Номери', 'Причина', 'Звідки')):
+            t.heading(c_, text=h_)
+        f.pack(fill='both', expand=True, padx=12, pady=(0, 12))
+        self._h_tree = t
+        t.tag_configure('up', foreground='#ff7a7a'); t.tag_configure('down', foreground='#5fd98a')
+        self._h_data = []
+
+    def _h_set(self, d1, d2):
+        self._h_from, self._h_to = d1, d2
+        for b, d in ((self._h_b1, d1), (self._h_b2, d2)):
+            try: b.configure(text=d.strftime('%d.%m.%Y') if d else 'усі дати')
+            except Exception: pass
+        self._fill_hist()
+
+    def _h_pick(self, which):
+        import datetime as _d1
+        cur = (self._h_from if which == 'from' else self._h_to) or _d1.date.today()
+        btn_ = self._h_b1 if which == 'from' else self._h_b2
+        def _cb(d):
+            if which == 'from': self._h_set(d, self._h_to if (self._h_to and self._h_to >= d) else None)
+            else: self._h_set(self._h_from if (self._h_from and self._h_from <= d) else None, d)
+        _pick_date_popup(btn_, cur, _cb)
+
+    def _load_hist(self):
+        try:
+            _ensure_price_log()
+            from app.utils.db import get_conn as _gch
+            with _gch() as _c:
+                with _c.cursor() as _cur:
+                    _cur.execute("""SELECT changed_at, who, category_id, category_name, kind, old_value, new_value,
+                                           rooms_count, rooms, reason, source
+                                    FROM price_change_log ORDER BY changed_at, id""")
+                    self._h_data = list(_cur.fetchall())
+            # Зміни цін, зроблені до появи журналу (є лише дата, без автора) — з історії цін категорій
+            try:
+                import datetime as _d2
+                names = {r['id']: r['name'] for r in (query("SELECT id, name FROM room_categories", fetch='all') or [])}
+                seen = {(r[2], r[4], round(float(r[5] or 0)), round(float(r[6] or 0)), r[0].date().isoformat())
+                        for r in self._h_data if r[0]}
+                for cid_s, lst in (_get_price_history(force=True) or {}).items():
+                    for e in lst:
+                        try:
+                            cid = int(cid_s); o = float(e['old']); n = float(e['new'])
+                            key = (cid, 'price', round(o), round(n), e['date'])
+                            if key in seen: continue
+                            at = _d2.datetime.strptime(e['date'], '%Y-%m-%d')
+                            self._h_data.append((at, None, cid, names.get(cid, f'#{cid}'), 'price', o, n,
+                                                 0, '', '', 'до журналу (автор невідомий)'))
+                        except Exception: continue
+                self._h_data.sort(key=lambda r: r[0] or _d2.datetime.min)
+            except Exception as _eh:
+                log_error("price hist backfill", _eh)
+        except Exception as e:
+            log_error("RoomPricesFrame._load_hist", e); self._h_data = []
+        self._fill_hist()
+
+    def _fill_hist(self):
+        import datetime as _d
+        t = self._h_tree; t.delete(*t.get_children())
+        q = (self._h_search.get() or '').strip().lower()
+        if q.startswith('🔍'): q = ''
+        lim = _d.datetime.combine(self._h_from, _d.time.min) if self._h_from else None
+        lim_to = _d.datetime.combine(self._h_to, _d.time.max) if self._h_to else None
+        seq = {}; rows = []
+        for r in self._h_data:                       # хронологічно → порядковий номер зміни категорії
+            key = (r[2], r[4]); seq[key] = seq.get(key, 0) + 1
+            rows.append((r, seq[key]))
+        cnt_cat = {}; n_price = n_wk = 0; shown = 0
+        for r, n in reversed(rows):
+            at, who, cid, cname, kind, old, new, rc, rooms, reason, src = r
+            if lim and at and at < lim: continue
+            if lim_to and at and at > lim_to: continue
+            hay = f"{cname} {who} {reason} {rooms}".lower()
+            if q and q not in hay: continue
+            o = float(old or 0); nw = float(new or 0); df = nw - o
+            kd = 'Ціна/ніч' if kind == 'price' else 'Ціна вихідних'
+            if kind == 'price': n_price += 1
+            else: n_wk += 1
+            cnt_cat[cname] = cnt_cat.get(cname, 0) + 1
+            shown += 1
+            t.insert('', 'end', values=(at.strftime('%d.%m.%Y %H:%M') if at else '', who or '—', cname or '—', kd,
+                                        f"{o:.0f} ₴", f"{nw:.0f} ₴", f"{df:+.0f} ₴", n,
+                                        (rooms or (f"{rc} ном." if rc else '—')), reason or '—', src or '—'),
+                     tags=('up',) if df > 0 else ('down',) if df < 0 else ())
+        top = sorted(cnt_cat.items(), key=lambda x: -x[1])[:6]
+        self._h_info.configure(text=f"Змін: {shown} (ціна/ніч: {n_price}, вихідних: {n_wk})"
+                                    + ("  ·  по категоріях: " + "; ".join(f"{k} — {v} р." for k, v in top) if top else ""))
 
     def _load(self):
         try:
@@ -47562,6 +47728,10 @@ class RoomPricesFrame(tk.Frame):
                 if wk < 0: raise ValueError
             except ValueError:
                 messagebox.showwarning("", "Ціна вихідних має бути числом"); return
+        reason = (self._reason.get() or '').strip()
+        if reason.startswith('навіщо'): reason = ''
+        if not reason:
+            messagebox.showwarning("", "Вкажіть причину зміни ціни (поле «Причина»)."); return
         sel = [r for r in self._rows if r['id'] in self._checked]
         cats = {}
         for r in sel:
@@ -47605,11 +47775,18 @@ class RoomPricesFrame(tk.Frame):
                 if (not r['hourly']) and r['price'] > 0 and abs(r['price'] - price) > 0.005:
                     try: _record_price_change(cid, r['price'], price)
                     except Exception as _eh: log_error("RoomPrices history", _eh)
+                    _rl = ', '.join(x['number'] for x in sel if x['cid'] == cid)
+                    _log_price_change(self.user, cid, r['newcat'], 'price', r['price'], price,
+                                      chosen.get(cid, 0), reason, 'Зміна цін номерів', _rl)
                 if wk is not None and not r['hourly']:
                     try:
                         _ensure_weekend_col()
                         _q("UPDATE room_categories SET weekend_price=%s WHERE id=%s",
                            (wk if wk > 0 else None, cid), fetch=None)
+                        if abs((r.get('wk') or 0) - (wk or 0)) > 0.005:
+                            _log_price_change(self.user, cid, r['newcat'], 'weekend', r.get('wk') or 0, wk or 0,
+                                              chosen.get(cid, 0), reason, 'Зміна цін номерів',
+                                              ', '.join(x['number'] for x in sel if x['cid'] == cid))
                     except Exception as _ew: log_error("RoomPrices weekend", _ew)
             _invalidate_price_caches()
             try: _invalidate_rooms_cache()
@@ -47621,7 +47798,7 @@ class RoomPricesFrame(tk.Frame):
         finally:
             try: self.config(cursor='')
             except Exception: pass
-        self._price.delete(0, 'end'); self._wk.delete(0, 'end')
+        self._price.delete(0, 'end'); self._wk.delete(0, 'end'); self._reason.delete(0, 'end')
         self._checked.clear()
         self._load()
         messagebox.showinfo("Готово", "Ціни змінено. Вони вже діють у шахматці, бронях і рахунках.")
