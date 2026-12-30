@@ -117,7 +117,7 @@ import time as _time_mod
 import queue as _queue_mod
 import traceback as _tb_mod
 
-APP_VERSION = "2.4.4"  # Версія — змінюйте при кожному оновленні
+APP_VERSION = "2.4.5"  # Версія — змінюйте при кожному оновленні
 SYNC_INTERVAL = 60    # секунд між автосинхронізаціями
 
 # За рішенням: при збої зв'язку з сервером програма повинна показувати
@@ -14846,6 +14846,19 @@ class HotelApp(ctk.CTk):
                     try:
                         prev = self._shift_sig; self._shift_sig = sig
                         if prev == '__unset__': return
+                        # Адмін закрив зміну цього касира і відкрив зміну іншому → автоматичний перелогін
+                        me_ = (self.user or {}).get('username')
+                        if (owner and owner != me_ and not _is_admin_user(self.user)
+                                and not getattr(self, '_auto_relogin_started', False)):
+                            self._auto_relogin_started = True
+                            self._set_status(f"Зміну передано користувачу «{owner}». Виконується перелогін…")
+                            try:
+                                messagebox.showinfo("Зміна змінилась",
+                                    f"Адміністратор відкрив зміну для «{owner}».\nПрограма перезапустить вхід.",
+                                    parent=self) if False else None
+                            except Exception: pass
+                            self.after(1500, lambda: _relogin(self))
+                            return
                         dash = self._frame_cache.get('dashboard')
                         if dash is not None:
                             try:
