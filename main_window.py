@@ -117,7 +117,7 @@ import time as _time_mod
 import queue as _queue_mod
 import traceback as _tb_mod
 
-APP_VERSION = "2.4.5"  # Версія — змінюйте при кожному оновленні
+APP_VERSION = "2.4.8"  # Версія — змінюйте при кожному оновленні
 SYNC_INTERVAL = 60    # секунд між автосинхронізаціями
 
 # За рішенням: при збої зв'язку з сервером програма повинна показувати
@@ -15132,7 +15132,7 @@ class HotelApp(ctk.CTk):
             'arrivals': TodayArrivalsFrame,
             'departures': TodayDeparturesFrame,
             'cleaning': CleaningFrame,
-            'rooms': RoomsFrame,
+            'rooms': RoomsHubFrame,
             'cashier': CashierFrame,
             'restaurant': RestaurantFrame,
             'gazebo': GazeboFrame,
@@ -18489,6 +18489,70 @@ class CleaningFrame(tk.Frame):
         self._load_log()
 
 
+class RoomsHubFrame(tk.Frame):
+    """Вкладка «Номери» з підвкладками: Номери · Заброньовано · Заселені · Виселені · Заїзди · Виїзди."""
+    _SUBS = (('rooms', '🏷 Номери'), ('bookings', '📌 Заброньовано'), ('checkedin', '✅ Заселені'),
+             ('checkedout', '🏁 Виселені'), ('arrivals', '🌅 Заїзди'), ('departures', '🌇 Виїзди'))
+
+    def __init__(self, parent, user):
+        super().__init__(parent, bg=C['bg'])
+        self.user = user
+        self._pages = {}; self._btns = {}; self._active = None
+        self._tabs = tk.Frame(self, bg=C['bg']); self._tabs.pack(fill='x', padx=15, pady=(10, 0))
+        self._host = tk.Frame(self, bg=C['bg']); self._host.pack(fill='both', expand=True)
+        for key, txt in self._SUBS:
+            b = btn_fit(self._tabs, txt, lambda k=key: self._show(k), C['card2'], pad=26, size=10, height=34)
+            try: b.configure(text_color=_NAV_ICON_COLORS.get(key, C['text']))
+            except Exception: pass
+            b.pack(side='left', padx=(0, 4)); self._btns[key] = b
+        self._show('rooms')
+
+    def _cls(self, key):
+        return {'rooms': RoomsFrame, 'bookings': BookingsFrame, 'checkedin': CheckedinFrame,
+                'checkedout': CheckedOutFrame, 'arrivals': TodayArrivalsFrame,
+                'departures': TodayDeparturesFrame}[key]
+
+    def _show(self, key):
+        for f in self._pages.values():
+            try: f.pack_forget()
+            except Exception: pass
+        fr = self._pages.get(key)
+        first = fr is None
+        if first:
+            try:
+                fr = self._cls(key)(self._host, self.user)
+                self._pages[key] = fr
+            except Exception as e:
+                log_error(f"RoomsHubFrame: підвкладка {key}", e)
+                return
+        fr.pack(fill='both', expand=True)
+        self._active = key
+        for k, b in self._btns.items():
+            try:
+                col = _NAV_ICON_COLORS.get(k, C['accent'])
+                if k == key: b.configure(fg_color=col, hover_color=col, text_color='#0f1115')
+                else: b.configure(fg_color=C['card2'], hover_color=C['card'], text_color=col)
+            except Exception: pass
+        if not first:
+            self._refresh(fr)
+
+    def _refresh(self, fr):
+        try:
+            if getattr(fr, '_loading_in_progress', False): return
+            if hasattr(fr, '_load_data_async'): fr._load_data_async()
+            elif hasattr(fr, '_rebuild'): fr._rebuild()
+        except Exception as e:
+            log_error("RoomsHubFrame._refresh", e)
+
+    def _load_data_async(self):
+        """Оновлення при поверненні на вкладку — оновлює активну підвкладку."""
+        fr = self._pages.get(self._active)
+        if fr is not None: self._refresh(fr)
+
+    def _rebuild(self):
+        self._load_data_async()
+
+
 class RoomsFrame(tk.Frame):
     """Окрема вкладка — статус і управління номерами."""
     def __init__(self, parent, user):
@@ -18556,7 +18620,7 @@ class RoomsFrame(tk.Frame):
         self._rooms_cache = rooms
 
         # Статистика
-        self._stat_st=tk.Frame(self,bg=C['bg']); self._stat_st.pack(fill='x',padx=15,pady=5)
+        self._stat_st=tk.Frame(self,bg=C['bg']); self._stat_st.pack(fill='x',padx=15,pady=2)
         self._render_stat_cards(rooms)
 
         # Карта номерів — таблиця з кольоровими рядками (замість плиток)
@@ -19171,10 +19235,11 @@ class RoomsFrame(tk.Frame):
             # Перший раз — створити картки
             for i,(key,lt,val,color) in enumerate(stat_defs):
                 self._stat_st.columnconfigure(i,weight=1)
-                c=ctk.CTkFrame(self._stat_st,fg_color=color,corner_radius=12)
-                c.grid(row=0,column=i,padx=4,pady=4,sticky='ew',ipady=1)
-                v_lbl=lbl(c,str(val),16,True,'white'); v_lbl.pack(pady=(3,0))
-                lbl(c,lt,9,color='white').pack(pady=(0,3))
+                c=ctk.CTkFrame(self._stat_st,fg_color=color,corner_radius=8,height=30)
+                c.grid(row=0,column=i,padx=3,pady=1,sticky='ew')
+                _in=tk.Frame(c,bg=color); _in.pack(pady=3)
+                v_lbl=lbl(_in,str(val),13,True,'white'); v_lbl.pack(side='left',padx=(0,6))
+                lbl(_in,lt,10,color='white').pack(side='left')
                 self._stat_lbls[key]=v_lbl
 
     def _pick_map_date(self):
@@ -43449,6 +43514,17 @@ class SettingsFrame(tk.Frame):
                 log_info(f"[SIDEBAR_CFG] {new_cfg}")
             except Exception as _e:
                 _nav_st.configure(text=f"❌ {_e}", text_color=C['red'])
+        _hub_keys = ('bookings', 'checkedin', 'checkedout', 'arrivals', 'departures')
+        def _hub_set(vis):
+            for k in _hub_keys:
+                if k in _nav_vars: _nav_vars[k].set(vis)
+            _save_nav()
+        _hub = tk.Frame(nav_card, bg=C['card']); _hub.pack(fill='x', padx=12, pady=(0, 4))
+        lbl(_hub, "Заброньовано, Заселені, Виселені, Заїзди, Виїзди також є підвкладками у розділі «Номери».",
+            10, color=C['text2']).pack(anchor='w', pady=(0, 4))
+        btn_fit(_hub, "🙈 Прибрати їх з головного меню", lambda: _hub_set(False), C['orange'] if 'orange' in C else C['yellow'],
+                pad=26, size=10, height=34).pack(side='left', padx=(0, 6))
+        btn_fit(_hub, "👁 Показати знову", lambda: _hub_set(True), C['card2'], pad=26, size=10, height=34).pack(side='left')
         btn(nav_card, "💾 Зберегти меню", _save_nav, C['accent'], 170).pack(anchor='w', padx=12, pady=(4,12))
 
     # ── БАЗА ДАНИХ ────────────────────────────────────
