@@ -117,7 +117,7 @@ import time as _time_mod
 import queue as _queue_mod
 import traceback as _tb_mod
 
-APP_VERSION = "2.4.8"  # Версія — змінюйте при кожному оновленні
+APP_VERSION = "2.5.0"  # Версія — змінюйте при кожному оновленні
 SYNC_INTERVAL = 60    # секунд між автосинхронізаціями
 
 # За рішенням: при збої зв'язку з сервером програма повинна показувати
@@ -613,6 +613,11 @@ _THEMES = {
                         'text': '#f5ecff', 'text2': '#c9b5e8'}},
 }
 
+_THEME_GREET = {
+    'newyear': ("🎄  З Новим роком і Різдвом Христовим!  🎄", '#ffe08a'),
+    'march8':  ("🌷  З 8 Березня! Щастя, краси й весняного настрою!  🌷", '#ff9ad5'),
+}
+
 def _theme_cfg_path():
     return _os.path.join(_os.path.normpath(_os.path.join(
         _os.path.dirname(_os.path.abspath(__file__)), '..', '..', 'data')), 'theme.json')
@@ -631,6 +636,46 @@ def _save_theme_key(key):
     with open(p_, 'w', encoding='utf-8') as _f:
         json.dump({'theme': key}, _f)
 
+def _save_theme_key_db(key):
+    """Тема зберігається в БД — однакова для всіх користувачів/комп'ютерів."""
+    from app.utils.db import get_conn as _gct
+    _sql = """INSERT INTO hotel_settings(key,value,updated_at) VALUES('theme',%s,now())
+              ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value, updated_at=now()"""
+    _w = _gct()
+    with _w as _c:
+        with _c.cursor() as _cur:
+            _cur.execute("""CREATE TABLE IF NOT EXISTS hotel_settings
+                (key TEXT PRIMARY KEY, value TEXT, updated_at TIMESTAMPTZ NOT NULL DEFAULT now())""")
+            _cur.execute("ALTER TABLE hotel_settings ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT now()")
+            _cur.execute(_sql, (key,))
+        _c.commit()
+    try:
+        if getattr(_w, 'backend', None) == 'main':
+            from app.utils.db import mirror_execute_to_cloud as _mt
+            _mt(_sql, (key,))
+    except Exception: pass
+
+def _load_theme_key_db():
+    """Ключ теми з БД або None, якщо не задано/недоступно."""
+    try:
+        from app.utils.db import get_conn as _gct
+        with _gct() as _c:
+            with _c.cursor() as _cur:
+                _cur.execute("SELECT value FROM hotel_settings WHERE key='theme'")
+                r = _cur.fetchone()
+        k = (r[0] if r else None)
+        return k if k in _THEMES else None
+    except Exception:
+        return None
+
+def _apply_theme_globals(key):
+    """Застосовує тему до глобальної палітри (далі потрібно перебудувати вікна — перелогін)."""
+    global _THEME_KEY, _HEAD_BG, _HEAD_FG
+    _THEME_KEY = key
+    C.clear(); C.update(_BASE_C); C.update(_THEMES[key]['pal'])
+    _HEAD_BG, _HEAD_FG = ('#5a3590', '#ffffff') if key == 'march8' else ('#2b3042', '#dbe4ff')
+
+_BASE_C = dict(C)
 _THEME_KEY = _load_theme_key()
 import time as _t0m
 _APP_T0 = _t0m.monotonic()
@@ -8068,6 +8113,10 @@ def _relogin(root_win):
     except Exception:
         pass
     try:
+        _pt = globals().pop('_PENDING_THEME', None)
+        if _pt and _pt in _THEMES: _apply_theme_globals(_pt)
+    except Exception: pass
+    try:
         setup = SetupWindow()
         setup.mainloop()
         if getattr(setup, 'user', None):
@@ -8525,8 +8574,7 @@ def _theme_strip(parent, before=None):
                 c1, c2 = rnd.choice(cols)
                 tulip(x, rnd.randint(12, 22), c1, c2); x += rnd.randint(22, 34)
             greet, fg = "🌷  З 8 Березня! Щастя, краси й весняного настрою!  🌷", '#ffffff'
-        # вітання по центру на «плашці»
-        cv.create_text(w // 2, 17, text=greet, fill=fg, font=('Segoe UI', 15))
+        # вітання тепер у шапці (біля імені користувача), а не на смужці
     cv.bind('<Configure>', draw)
     cv.after(200, draw)
     return cv
@@ -13864,6 +13912,10 @@ class HotelApp(ctk.CTk):
         self._sb_user = ctk.CTkLabel(self._clock_wrap, text=f"👤 {self.user['full_name']}",
                                      font=('Segoe UI', 18, 'bold'), text_color=C['green'])
         self._sb_user.pack(side='left', padx=(22, 0), pady=(2, 0))
+        if _THEME_KEY in _THEME_GREET:
+            _gt, _gc = _THEME_GREET[_THEME_KEY]
+            self._sb_greet = ctk.CTkLabel(self._clock_wrap, text=_gt, font=('Segoe UI', 17, 'bold'), text_color=_gc)
+            self._sb_greet.pack(side='left', padx=(18, 0), pady=(2, 0))
         # Банер тестового режиму — над рядком меню
         self._test_banner = ctk.CTkFrame(right_wrap, fg_color='#7c3a00', corner_radius=0)
         self._test_banner_lbl = ctk.CTkLabel(self._test_banner, text="🧪 ТЕСТОВИЙ РЕЖИМ",
@@ -14877,6 +14929,28 @@ class HotelApp(ctk.CTk):
             except Exception:
                 pass
 
+        self._theme_asked = None
+        def _fetch_theme():
+            """Тема задається адміном у БД; якщо вона відрізняється від поточної — пропонуємо застосувати."""
+            try:
+                k = _load_theme_key_db()
+                if not k or k == _THEME_KEY or k == self._theme_asked: return
+                def _ui():
+                    try:
+                        self._theme_asked = k
+                        try: _save_theme_key(k)
+                        except Exception: pass
+                        if messagebox.askyesno("Тема оформлення",
+                                f"Адміністратор змінив тему на «{_THEMES[k]['name']}».\n\n"
+                                "Застосувати зараз? Потрібен повторний вхід (зміна, що відкрита, не закривається).",
+                                parent=self):
+                            globals()['_PENDING_THEME'] = k
+                            _relogin(self)
+                    except Exception: pass
+                self.after(0, _ui)
+            except Exception:
+                pass
+
         def _fetch_srv_time():
             try:
                 from app.utils.db import query as _q
@@ -14899,12 +14973,15 @@ class HotelApp(ctk.CTk):
                     _th.Thread(target=_fetch_users, daemon=True).start()
                 if int(_t.time()) % 15 == 0:
                     _th.Thread(target=_fetch_shift, daemon=True).start()
+                if int(_t.time()) % 30 == 0:
+                    _th.Thread(target=_fetch_theme, daemon=True).start()
                 self.after(1000, _tick)
             except Exception:
                 pass
         _th.Thread(target=_fetch_srv_time, daemon=True).start()
         _th.Thread(target=_fetch_users, daemon=True).start()
         _th.Thread(target=_fetch_shift, daemon=True).start()
+        _th.Thread(target=_fetch_theme, daemon=True).start()
         _tick()
 
     def _set_status(self, text):
@@ -43405,8 +43482,8 @@ class SettingsFrame(tk.Frame):
         """Вибір теми оформлення: стандартна / новорічна / 8 Березня."""
         box = card(p); box.pack(fill='x', padx=6, pady=14)
         lbl(box, "🎨  Тема оформлення", 20, True).pack(anchor='w', padx=20, pady=(18, 2))
-        lbl(box, "Змінює фон і кольори програми та додає святкову гірлянду зверху.\n"
-                 "Зміна набуває чинності після перезапуску програми.", 11, color=C['text2']
+        lbl(box, "Змінює фон і кольори програми, додає святкову смужку та вітання біля імені користувача.\n"
+                 "Тема однакова для всіх: у решти користувачів програма запропонує застосувати її (повторний вхід).", 11, color=C['text2']
             ).pack(anchor='w', padx=20, pady=(0, 10))
         var = tk.StringVar(value=_THEME_KEY)
         row = tk.Frame(box, bg=C['card']); row.pack(fill='x', padx=14, pady=(0, 8))
@@ -43424,12 +43501,14 @@ class SettingsFrame(tk.Frame):
                                font=('Segoe UI', 13, 'bold'), text_color='white').pack(padx=14, pady=(0, 14))
         def _apply():
             k = var.get()
-            try: _save_theme_key(k)
+            try:
+                _save_theme_key(k)
+                _save_theme_key_db(k)
             except Exception as e:
                 messagebox.showerror("Помилка", f"Не вдалось зберегти тему:\n{e}"); return
             messagebox.showinfo("Тему збережено",
-                f"Тема «{_THEMES[k]['name']}» буде застосована після перезапуску програми.\n"
-                "Закрийте програму та відкрийте її знову.")
+                f"Тема «{_THEMES[k]['name']}» збережена для всіх користувачів.\n"
+                "Вона застосується після повторного входу (у інших користувачів з'явиться пропозиція).")
         btn(box, "💾  Зберегти тему", _apply, C['green'], 220, height=42).pack(anchor='w', padx=20, pady=(6, 20))
 
     def _sidebar_tab(self, p):
